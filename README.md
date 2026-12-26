@@ -17,7 +17,9 @@ view agents.md for the terms and if there is no agents.md, search up this repo (
 | MetalRender | Required | [MetalRender](https://modrinth.com/mod/metalrender)|
 | Fabric and API       | Required                      | [Fabric's official page](https://fabricmc.net/use/installer/) [Modrinth](https://modrinth.com/mod/fabric-api)                 |
 | Java JVM 25   | Required      | [Oracle](https://www.oracle.com/au/java/technologies/downloads/#java25) [Azul Zulu](https://www.azul.com/downloads/?os=macos&architecture=arm-64-bit&package=jdk#zulu)|
-| ModMenu       | Optional but it enables settings | [Modrinth](https://modrinth.com/mod/modmenu)                            
+| ModMenu       | Optional but it enables settings | [Modrinth](https://modrinth.com/mod/modmenu)              
+| macOS 27 + | Required | System Settings |
+| Apple Silicon M1+ | Required | Apple store or an authorizied Apple Retailer |
 
 ## Supported Devices
 
