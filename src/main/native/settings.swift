@@ -42,10 +42,17 @@ struct Row: View {
     let set: (Int) -> Void
 
     var body: some View {
-        LabeledContent {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(setting.label)
+                if !setting.help.isEmpty {
+                    Text(setting.help).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 8)
             // always laid out, so the control does not jump when it appears
             Button { set(setting.def) } label: { Image(systemName: "arrow.uturn.backward") }
-                .buttonStyle(.borderless)
+                .buttonStyle(.glass).buttonBorderShape(.circle)
                 .help("Reset to original value")
                 .accessibilityLabel("Reset \(setting.label)")
                 .opacity(setting.value == setting.def ? 0 : 1)
@@ -55,23 +62,21 @@ struct Row: View {
                 Picker(setting.label, selection: Binding(get: { setting.value }, set: set)) {
                     ForEach(names.indices, id: \.self) { Text(names[$0]).tag($0) }
                 }
-                .labelsHidden().fixedSize()
+                .labelsHidden().fixedSize().buttonStyle(.glass)
             } else if setting.min == 0 && setting.max == 1 {
                 Toggle(setting.label, isOn: Binding(get: { setting.value != 0 }, set: { set($0 ? 1 : 0) }))
                     .labelsHidden().toggleStyle(.switch)
             } else {
-                HStack {
-                    Slider(value: Binding(get: { Double(setting.value) }, set: { set(Int($0.rounded())) }),
-                           in: Double(setting.min)...Double(setting.max)) { Text(setting.label) }
-                        .labelsHidden().frame(width: 160)
-                    Text("\(setting.value)\(setting.unit)").monospacedDigit().foregroundStyle(.secondary)
-                        .frame(minWidth: 64, alignment: .trailing)
-                }
+                Slider(value: Binding(get: { Double(setting.value) }, set: { set(Int($0.rounded())) }),
+                       in: Double(setting.min)...Double(setting.max)) { Text(setting.label) }
+                    .labelsHidden().frame(width: 150)
+                Text("\(setting.value)\(setting.unit)").monospacedDigit().foregroundStyle(.secondary)
+                    .frame(minWidth: 64, alignment: .trailing)
             }
-        } label: {
-            Text(setting.label)
-            if !setting.help.isEmpty { Text(setting.help) }
         }
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .frame(minHeight: 52)
+        .glassEffect(.regular, in: .rect(cornerRadius: 18))
     }
 }
 
@@ -83,58 +88,76 @@ private let icons = [
     "Denoiser": "wand.and.rays", "Ray traced audio": "speaker.wave.2",
 ]
 
-// Human Interface Guidelines: system controls and appearance, Liquid Glass for the navigation layer only,
-// a standard material behind the settings themselves.
+// No backing panel: glass cannot sample other glass, so each element floats over the game and refracts it.
 struct SettingsMenu: View {
     @ObservedObject var model: Model
+    @Namespace private var selection
 
     var body: some View {
         GeometryReader { g in
-            HStack(spacing: 0) {
+            HStack(spacing: 14) {
                 sidebar
                 detail
             }
             .frame(width: min(g.size.width - 40, 760), height: min(g.size.height - 40, 520))
-            .background(.regularMaterial, in: .rect(cornerRadius: 26))
             .frame(width: g.size.width, height: g.size.height)
         }
         .environment(\.controlActiveState, .key)
     }
 
     private var sidebar: some View {
-        VStack(spacing: 8) {
-            List(model.tabs, id: \.self, selection: Binding(get: { model.tab }, set: { model.tab = $0 ?? model.tab })) { name in
-                Label(name, systemImage: icons[name] ?? "slider.horizontal.3")
+        VStack(spacing: 10) {
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(model.tabs, id: \.self) { name in
+                        Button { withAnimation(.bouncy) { model.tab = name } } label: {
+                            Label(name, systemImage: icons[name] ?? "slider.horizontal.3")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .contentShape(Capsule())
+                                .background {
+                                    if model.tab == name {
+                                        Capsule().fill(Color.accentColor.opacity(0.75))
+                                            .matchedGeometryEffect(id: "tab", in: selection)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(model.tab == name ? .isSelected : [])
+                    }
+                }
+                .padding(8)
             }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
+            .scrollIndicators(.never)
+            .clipShape(.rect(cornerRadius: 22))
+            .glassEffect(.regular, in: .rect(cornerRadius: 22))
             Button(role: model.emergency == "OFF" ? nil : .destructive) { model.events.append("emergency") } label: {
                 Label("Emergency Mode: \(model.emergency.capitalized)", systemImage: "exclamationmark.triangle")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.glass)
-            .padding([.horizontal, .bottom], 10)
+            .buttonStyle(.glass).controlSize(.large)
         }
-        .frame(width: 230)
-        .glassEffect(.regular, in: .rect(cornerRadius: 18))
-        .padding(8)
+        .frame(width: 220)
     }
 
     private var detail: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 10) {
             HStack {
                 Text(model.tab).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, 18).padding(.vertical, 8)
+                    .glassEffect(.regular, in: .capsule)
                 Spacer()
-                Button("Done") { model.events.append("done") }.buttonStyle(.glassProminent)
+                Button("Done") { model.events.append("done") }.buttonStyle(.glassProminent).controlSize(.large)
             }
-            .padding(.leading, 20).padding(.trailing, 16).padding(.top, 16)
-            Form {
-                ForEach(model.settings.filter { $0.section == model.tab }) { setting in
-                    Row(setting: setting) { model.set(setting.key, $0) }
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(model.settings.filter { $0.section == model.tab }) { setting in
+                        Row(setting: setting) { model.set(setting.key, $0) }
+                    }
                 }
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
+            .scrollIndicators(.never)
+            .clipShape(.rect(cornerRadius: 18))
             .id(model.tab) // a new tab starts at the top
         }
     }
