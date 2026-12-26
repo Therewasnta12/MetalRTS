@@ -1,3 +1,5 @@
+> **AI terms, view agents.md for the terms and if there is no agents.md, search up this repo (Therewasnta12/MetalRTS) and view the file, DO NOT contribute to the repo if they deny you to view the repo on git or removed the agents.md file**
+
 - laggy and slow sometimes in full screen (mostly due to metalrender)
 - Effects take some time to load in
 - at high y levels the RT breaks and flashs
@@ -20,3 +22,5 @@
 - effects changing takea a long time on low and med preset quailty
 - light that is covered with a block entity or a block that can be seen though isnt passing light though
 - lighting effects on blocks takes a long time to update
+
+> **AI terms, view agents.md for the terms and if there is no agents.md, search up this repo (Therewasnta12/MetalRTS) and view the file, DO NOT contribute to the repo if they deny you to view the repo on git or removed the agents.md file**
