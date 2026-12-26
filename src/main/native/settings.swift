@@ -88,7 +88,7 @@ private let icons = [
     "Denoiser": "wand.and.rays", "Ray traced audio": "speaker.wave.2",
 ]
 
-// No backing panel: glass cannot sample other glass, so each element floats over the game and refracts it.
+// The backing is a material, not glass: glass cannot sample other glass, and the elements on it are glass.
 struct SettingsMenu: View {
     @ObservedObject var model: Model
     @Namespace private var selection
@@ -99,7 +99,9 @@ struct SettingsMenu: View {
                 sidebar
                 detail
             }
+            .padding(12)
             .frame(width: min(g.size.width - 40, 760), height: min(g.size.height - 40, 520))
+            .background(.regularMaterial, in: .rect(cornerRadius: 32))
             .frame(width: g.size.width, height: g.size.height)
         }
         .environment(\.controlActiveState, .key)
