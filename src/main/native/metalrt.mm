@@ -4,6 +4,7 @@
 #import <Metal/Metal.h>
 #import <IOKit/IOKitLib.h>
 #include <mach/mach.h>
+#include <sys/sysctl.h>
 #import <MetalFX/MetalFX.h>
 #include <jni.h>
 #include <vector>
@@ -970,6 +971,13 @@ extern "C" JNIEXPORT jlong JNICALL JNI(memoryBytes)(JNIEnv *, jclass) {
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return 0;
     return (jlong)info.phys_footprint;
+}
+
+extern "C" JNIEXPORT jint JNICALL JNI(memoryPressure)(JNIEnv *, jclass) {
+    int level = 1;
+    size_t size = sizeof(level);
+    sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nullptr, 0);
+    return level;
 }
 
 // "name median p95 p99 samples" per line, then clears.

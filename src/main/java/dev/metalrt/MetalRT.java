@@ -21,6 +21,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.debug.DebugScreenEntries;
 import net.minecraft.client.gui.components.debug.DebugScreenEntryStatus;
 import net.minecraft.client.gui.screens.ConfirmScreen;
+import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -68,6 +69,32 @@ public class MetalRT implements ClientModInitializer, ShaderHost {
     private long sampleStart, settleUntil;
     private ClientLevel sampledLevel;
 
+    private static final String[] IDLE = {
+            "MetalRTS is receiving some coffee", "MetalRTS is begging pebbles to fix MetalRender", "MetalRTS is chilling",
+            "MetalRTS got struck by lightning", "MetalRTS died to a kernel panic", "MetalRTS is counting its photons",
+            "MetalRTS is touching grass blocks", "MetalRTS is napping next to a creeper"};
+    private boolean askedMode;
+
+    /** A new one every ten seconds, so it can be read. */
+    private static String idleMessage() {
+        return IDLE[(int) (System.nanoTime() / 10_000_000_000L % IDLE.length + IDLE.length) % IDLE.length];
+    }
+
+    /** Asked at every start; Esc counts as manual. */
+    private static void askMode(Minecraft mc) {
+        var back = mc.gui.screen();
+        mc.gui.setScreen(new ConfirmScreen(yes -> {
+            Config.adaptive = yes;
+            Config.relief = 0;
+            Config.coarse = false;
+            mc.gui.setScreen(back);
+        }, Component.literal("How should MetalRTS run?"), Component.literal(
+                "Adaptive: watches CPU, GPU and memory and lowers quality to keep performance. Water physics, weather,\n"
+                        + "water impacts, sky and clouds stay on unless your Mac is about to give up.\n"
+                        + "Manual: you control every setting."),
+                Component.literal("Adaptive"), Component.literal("Manual")));
+    }
+
     static boolean emergency() {
         return Config.on("emergency") || AUTO.engaged;
     }
@@ -82,14 +109,17 @@ public class MetalRT implements ClientModInitializer, ShaderHost {
     /** Once a second: feed the automatic trigger with what the machine is doing. */
     private void watch(Minecraft mc) {
         if (!Config.on("emAuto")) AUTO.reset();
+        if (!Config.adaptive) Config.stressed = false;
         long now = System.nanoTime();
         var limiter = mc.getFramerateLimitTracker();
+        Config.capMillis = 1000f / Math.max(limiter.getFramerateLimit(), 1);
         // menus, throttling and world loading say nothing about the load of playing
         if (mc.level != sampledLevel) settleUntil = now + 15_000_000_000L;
         sampledLevel = mc.level;
         if (!Config.on("emAuto") || !Config.on("enabled") || Config.on("emergency") || failed || mc.level == null
                 || mc.gui.screen() != null || mc.isPaused() || !mc.isWindowActive() || now < settleUntil
                 || limiter.getThrottleReason() != FramerateLimitTracker.FramerateThrottleReason.NONE) {
+            Config.stressed = false;
             sampleStart = now;
             frames = 0;
             return;
@@ -105,9 +135,14 @@ public class MetalRT implements ClientModInitializer, ShaderHost {
         double cpu = ManagementFactory.getOperatingSystemMXBean() instanceof OperatingSystemMXBean os
                 ? os.getCpuLoad() * 100 : -1;
         double gb = Native.memoryBytes() / (double) (1L << 30);
+        int pressure = Native.memoryPressure();
+        Config.stressed = cpu >= 90 || gpu >= 98 && frameMs > Config.budgetMillis() * 1.1 || pressure >= 2;
+        // adaptive gives up on effects only once everything else is as cheap as it goes, or memory is critical
+        boolean overload = Config.adaptive ? frameMs > slow && Config.relief >= 1 || pressure >= 4 : frameMs > slow;
+        boolean calm = frameMs < slow * 0.75 && !(Config.adaptive && pressure >= 4);
         boolean was = AUTO.engaged;
         // only what the player feels counts: a GPU at 100% that keeps up is doing its job
-        AUTO.step(seconds, frameMs > slow, frameMs < slow * 0.75, Config.get("emSustain"), Config.get("emRecover"));
+        AUTO.step(seconds, overload, calm, Config.get("emSustain"), Config.get("emRecover"));
         if (AUTO.engaged == was) return;
         settleUntil = now + 10_000_000_000L; // switching itself costs time: chunks are meshed again
         autoReason = String.format(java.util.Locale.ROOT, "%.0f ms frames, GPU %d%%, CPU %.0f%%, %.1f GB",
@@ -140,9 +175,11 @@ public class MetalRT implements ClientModInitializer, ShaderHost {
         var f3 = DebugScreenEntries.register(Identifier.fromNamespaceAndPath("metalrt", "info"), (lines, level, a, b) -> {
             if (!Config.on("f3")) return;
             var group = Identifier.fromNamespaceAndPath("metalrt", "info");
-            lines.addToGroup(group, "MetalRT: " + (failed ? "disabled, see log" : Config.on("emergency") ? "Emergency Mode (manual)"
-                    : AUTO.engaged ? "Emergency Mode (auto: " + autoReason + ")" : !isActive() ? "off"
-                    : String.format(java.util.Locale.ROOT, "%.1f ms GPU", Native.gpuMillis())));
+            lines.addToGroup(group, "MetalRT: " + (failed ? idleMessage() + " (disabled, see log)"
+                    : Config.on("emergency") ? idleMessage() + " (Emergency Mode, manual)"
+                    : AUTO.engaged ? idleMessage() + " (Emergency Mode, auto: " + autoReason + ")" : !isActive() ? idleMessage()
+                    : String.format(java.util.Locale.ROOT, "%.1f ms GPU, %s", Native.gpuMillis(),
+                            Config.adaptive ? "adaptive" : "manual")));
             if (!isActive()) return;
             lines.addToGroup(group, "Metal 4 ray tracing, "
                     + "1/" + rayDivisor() + " ray resolution");
@@ -158,6 +195,12 @@ public class MetalRT implements ClientModInitializer, ShaderHost {
         var menuKey = KeyMappingHelper.registerKeyMapping(
                 new KeyMapping("key.metalrt.settings", InputConstants.KEY_O, KeyMapping.Category.MISC));
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+            // the game tests drive the screens themselves
+            if (!askedMode && System.getProperty("fabric.client.gametest") == null
+                    && (mc.gui.screen() instanceof TitleScreen || mc.gui.screen() == null && mc.level != null)) {
+                askedMode = true;
+                askMode(mc);
+            }
             while (menuKey.consumeClick()) {
                 if (mc.gui.screen() == null) mc.gui.setScreen(new SettingsScreen(null));
             }

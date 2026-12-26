@@ -61,7 +61,7 @@ final class SettingsScreen extends Screen {
                 String[] pair = event.split("=");
                 Config.set(pair[0], Integer.parseInt(pair[1]));
                 // a preset moves many other values
-                if (pair[0].equals("preset")) changed = true;
+                if (pair[0].equals("preset") || Config.adaptive && Config.PRIMARY.contains(pair[0])) changed = true;
             }
         }
         if (changed || !emergency.equals(emergency())) GlassMenu.update(emergency = emergency());
