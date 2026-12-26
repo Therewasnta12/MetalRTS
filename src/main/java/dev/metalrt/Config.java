@@ -38,8 +38,6 @@ final class Config {
     /** Held on in adaptive mode: water physics, weather, water impacts, sky, clouds. Only Emergency Mode stops them. */
     static final Set<String> PRIMARY = Set.of("fluids", "waterImpact", "waterSplash", "waterRipples", "rain", "snow",
             "snowCover", "wet", "lightning", "windFx", "atmosphere", "clouds", "emAuto");
-    /** Answered at every start, so never saved. */
-    static boolean adaptive;
     /** CPU or memory is strained; sampled once a second. */
     static boolean stressed;
     /** Coarser rays, the last step: kept until the load has clearly gone, or it would flip every second. */
@@ -76,6 +74,8 @@ final class Config {
                 "Ray tracing replaces vanilla light on nearby solid terrain. Needs coloured lights, bounce light and sun shadows.");
         choice("preset", "Preset", 0, "Your own settings are kept: choose Custom to get them back.",
                 "Custom", "Low", "Medium", "High", "Ultra");
+        toggle("adaptive", "Adaptive mode", false,
+                "Lowers quality when CPU, GPU or memory are strained; water, weather, sky and clouds stay on. Off: you control everything.");
         toggle("autoQuality", "Automatic quality", false, "Lowers clouds, fog, rays and bounces to hold the frame rate. Never turns anything on.");
         slider("targetFps", "Frame rate to hold", 30, 120, 60, " fps", "Used by Automatic quality.");
         toggle("autoScale", "Lower ray resolution in large windows", true, "Above about 1440p, trace one step coarser. Softer effects, faster fullscreen.");
@@ -296,9 +296,13 @@ final class Config {
         return Math.max(s.min() + 1, net.minecraft.client.Minecraft.getInstance().options.getEffectiveRenderDistance());
     }
 
+    static boolean adaptive() {
+        return VALUES.get("adaptive") != 0;
+    }
+
     /** The value on the settings screen: an edit, else the preset's, else the player's own. */
     static int chosen(String key) {
-        if (adaptive && PRIMARY.contains(key)) return 1;
+        if (adaptive() && PRIMARY.contains(key)) return 1;
         int own = VALUES.get(key);
         if (key.equals("preset") || VALUES.get("preset") == 0) return own;
         return EDITS.getOrDefault(key, PRESETS.get(VALUES.get("preset")).getOrDefault(key, own));
@@ -307,11 +311,11 @@ final class Config {
     /** The value to render with: the chosen one, or less while automatic quality is easing the load. */
     static int get(String key) {
         int v = chosen(key);
-        if (adaptive && coarse && key.equals("renderScale")) return Math.max(v, 2); // higher is cheaper here
+        if (adaptive() && coarse && key.equals("renderScale")) return Math.max(v, 2); // higher is cheaper here
         // Custom (4) and MetalFX (2) sit above costlier levels: stepping down through those would raise the load
-        if (relief > 0 && adaptive && key.equals("reflQuality") && v == 2) return v;
-        if (relief > 0 && adaptive && key.equals("fluidQuality") && v == 4) v = 2;
-        Integer floor = relief > 0 ? FLOORS.getOrDefault(key, adaptive ? ADAPTIVE_FLOORS.get(key) : null) : null;
+        if (relief > 0 && adaptive() && key.equals("reflQuality") && v == 2) return v;
+        if (relief > 0 && adaptive() && key.equals("fluidQuality") && v == 4) v = 2;
+        Integer floor = relief > 0 ? FLOORS.getOrDefault(key, adaptive() ? ADAPTIVE_FLOORS.get(key) : null) : null;
         return floor == null || v <= floor ? v : Math.round(v + (floor - v) * relief);
     }
 
@@ -331,7 +335,7 @@ final class Config {
     }
 
     static void set(String key, int value) {
-        if (adaptive && PRIMARY.contains(key)) return;
+        if (adaptive() && PRIMARY.contains(key)) return;
         if (key.equals("preset")) {
             if (value != VALUES.put(key, value)) EDITS.clear();
         } else if (VALUES.get("preset") != 0 && PRESETS.get(VALUES.get("preset")).containsKey(key)) {
@@ -341,13 +345,13 @@ final class Config {
 
     /** Frame rate governor: slow to react, slower to give quality back, so it does not swing. */
     static void govern(float frameMillis, float gpuMillis, float seconds) {
-        if (!adaptive && !on("autoQuality")) {
+        if (!adaptive() && !on("autoQuality")) {
             relief = 0;
             coarse = false;
             return;
         }
         float budget = budgetMillis();
-        if (frameMillis > budget * 1.08f || adaptive && stressed) relief = Math.min(1, relief + seconds * 0.2f);
+        if (frameMillis > budget * 1.08f || adaptive() && stressed) relief = Math.min(1, relief + seconds * 0.2f);
         // with VSync a frame never gets shorter than the budget, so room to spare shows only in the GPU time
         else if (frameMillis < budget * 1.03f && gpuMillis < budget * 0.6f) relief = Math.max(0, relief - seconds * 0.05f);
         coarse = relief >= 1 || coarse && relief >= 0.5f;
@@ -355,7 +359,7 @@ final class Config {
 
     static float budgetMillis() {
         float target = 1000f / get("targetFps");
-        return adaptive ? Math.max(target, capMillis) : target;
+        return adaptive() ? Math.max(target, capMillis) : target;
     }
 
     private static Path file() {

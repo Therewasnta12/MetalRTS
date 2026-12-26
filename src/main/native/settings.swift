@@ -13,12 +13,14 @@ struct Setting: Decodable, Identifiable {
 
 struct Snapshot: Decodable {
     let emergency: String
+    let ask: Bool
     let settings: [Setting]
 }
 
 final class Model: ObservableObject {
     @Published var settings: [Setting] = []
     @Published var emergency = "OFF"
+    @Published var ask = false
     @Published var tab = ""
     var events: [String] = []
 
@@ -28,6 +30,7 @@ final class Model: ObservableObject {
         guard let state = try? JSONDecoder().decode(Snapshot.self, from: Data(json.utf8)) else { return }
         settings = state.settings
         emergency = state.emergency
+        ask = state.ask
         if tab.isEmpty { tab = tabs.first ?? "" }
     }
 
@@ -90,12 +93,38 @@ private let icons = [
 ]
 
 // The backing is a material, not glass: glass cannot sample other glass, and the elements on it are glass.
+struct ModeChooser: View {
+    let choose: (Int) -> Void
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("How should MetalRTS run?").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            Text("Adaptive lowers quality when your Mac is strained and keeps water, weather, sky and clouds on. Manual leaves every setting to you.")
+                .foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            GlassEffectContainer(spacing: 12) {
+                HStack(spacing: 12) {
+                    Button { choose(1) } label: { Text("Adaptive").frame(maxWidth: .infinity) }.buttonStyle(.glassProminent)
+                    Button { choose(0) } label: { Text("Manual").frame(maxWidth: .infinity) }.buttonStyle(.glass)
+                }
+                .controlSize(.extraLarge)
+            }
+        }
+        .padding(24)
+    }
+}
+
 struct SettingsMenu: View {
     @ObservedObject var model: Model
     @Namespace private var selection
 
     var body: some View {
         GeometryReader { g in
+          if model.ask {
+            ModeChooser { model.set("adaptive", $0); model.events.append("done") }
+                .frame(width: min(g.size.width - 40, 420))
+                .background(.regularMaterial, in: .rect(cornerRadius: 32))
+                .frame(width: g.size.width, height: g.size.height)
+          } else {
             HStack(spacing: 14) {
                 sidebar
                 detail
@@ -104,6 +133,7 @@ struct SettingsMenu: View {
             .frame(width: min(g.size.width - 40, 760), height: min(g.size.height - 40, 520))
             .background(.regularMaterial, in: .rect(cornerRadius: 32))
             .frame(width: g.size.width, height: g.size.height)
+          }
         }
         .environment(\.controlActiveState, .key)
     }

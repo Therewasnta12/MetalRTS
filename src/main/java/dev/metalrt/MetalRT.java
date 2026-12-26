@@ -21,7 +21,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.debug.DebugScreenEntries;
 import net.minecraft.client.gui.components.debug.DebugScreenEntryStatus;
 import net.minecraft.client.gui.screens.ConfirmScreen;
-import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -81,19 +80,25 @@ public class MetalRT implements ClientModInitializer, ShaderHost {
         return IDLE[(int) (System.nanoTime() / 10_000_000_000L % IDLE.length + IDLE.length) % IDLE.length];
     }
 
-    /** Asked at every start; Esc counts as manual. */
+    /** Asked on every join; closing it counts as manual. */
     private static void askMode(Minecraft mc) {
-        var back = mc.gui.screen();
-        mc.gui.setScreen(new ConfirmScreen(yes -> {
-            Config.adaptive = yes;
-            Config.relief = 0;
-            Config.coarse = false;
-            mc.gui.setScreen(back);
+        Config.set("adaptive", 0);
+        Config.relief = 0;
+        Config.coarse = false;
+        mc.gui.setScreen(new SettingsScreen(null, true));
+    }
+
+    /** The same question without Liquid Glass. */
+    static ConfirmScreen plainModeQuestion() {
+        return new ConfirmScreen(yes -> {
+            Config.set("adaptive", yes ? 1 : 0);
+            Config.save();
+            Minecraft.getInstance().gui.setScreen(null);
         }, Component.literal("How should MetalRTS run?"), Component.literal(
                 "Adaptive: watches CPU, GPU and memory and lowers quality to keep performance. Water physics, weather,\n"
                         + "water impacts, sky and clouds stay on unless your Mac is about to give up.\n"
                         + "Manual: you control every setting."),
-                Component.literal("Adaptive"), Component.literal("Manual")));
+                Component.literal("Adaptive"), Component.literal("Manual"));
     }
 
     static boolean emergency() {
@@ -110,7 +115,7 @@ public class MetalRT implements ClientModInitializer, ShaderHost {
     /** Once a second: feed the automatic trigger with what the machine is doing. */
     private void watch(Minecraft mc) {
         if (!Config.on("emAuto")) AUTO.reset();
-        if (!Config.adaptive) Config.stressed = false;
+        if (!Config.adaptive()) Config.stressed = false;
         long now = System.nanoTime();
         var limiter = mc.getFramerateLimitTracker();
         Config.capMillis = 1000f / Math.max(limiter.getFramerateLimit(), 1);
@@ -139,8 +144,8 @@ public class MetalRT implements ClientModInitializer, ShaderHost {
         int pressure = Native.memoryPressure();
         Config.stressed = cpu >= 90 || gpu >= 98 && frameMs > Config.budgetMillis() * 1.1 || pressure >= 2;
         // adaptive gives up on effects only once everything else is as cheap as it goes, or memory is critical
-        boolean overload = Config.adaptive ? frameMs > slow && Config.relief >= 1 || pressure >= 4 : frameMs > slow;
-        boolean calm = frameMs < slow * 0.75 && !(Config.adaptive && pressure >= 4);
+        boolean overload = Config.adaptive() ? frameMs > slow && Config.relief >= 1 || pressure >= 4 : frameMs > slow;
+        boolean calm = frameMs < slow * 0.75 && !(Config.adaptive() && pressure >= 4);
         boolean was = AUTO.engaged;
         // only what the player feels counts: a GPU at 100% that keeps up is doing its job
         AUTO.step(seconds, overload, calm, Config.get("emSustain"), Config.get("emRecover"));
@@ -180,7 +185,7 @@ public class MetalRT implements ClientModInitializer, ShaderHost {
                     : Config.on("emergency") ? idleMessage() + " (Emergency Mode, manual)"
                     : AUTO.engaged ? idleMessage() + " (Emergency Mode, auto: " + autoReason + ")" : !isActive() ? idleMessage()
                     : String.format(java.util.Locale.ROOT, "%.1f ms GPU, %s", Native.gpuMillis(),
-                            Config.adaptive ? "adaptive" : "manual")));
+                            Config.adaptive() ? "adaptive" : "manual")));
             if (!isActive()) return;
             lines.addToGroup(group, "Metal 4 ray tracing, "
                     + "1/" + rayDivisor() + " ray resolution");
@@ -197,8 +202,9 @@ public class MetalRT implements ClientModInitializer, ShaderHost {
                 new KeyMapping("key.metalrt.settings", InputConstants.KEY_O, KeyMapping.Category.MISC));
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             // the game tests drive the screens themselves
+            if (mc.level == null) askedMode = false;
             if (!askedMode && System.getProperty("fabric.client.gametest") == null
-                    && (mc.gui.screen() instanceof TitleScreen || mc.gui.screen() == null && mc.level != null)) {
+                    && mc.level != null && mc.player != null && mc.gui.screen() == null) {
                 askedMode = true;
                 askMode(mc);
             }

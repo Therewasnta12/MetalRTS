@@ -41,18 +41,18 @@ final class GlassMenu {
         }
     }
 
-    static boolean open(String emergency) {
+    static boolean open(String emergency, boolean ask) {
         if (open == null) return false;
         try (Arena arena = Arena.ofConfined()) {
-            return (boolean) open.invokeExact(arena.allocateFrom(state(emergency)));
+            return (boolean) open.invokeExact(arena.allocateFrom(state(emergency, ask)));
         } catch (Throwable e) {
             throw new IllegalStateException(e);
         }
     }
 
-    static void update(String emergency) {
+    static void update(String emergency, boolean ask) {
         try (Arena arena = Arena.ofConfined()) {
-            update.invokeExact(arena.allocateFrom(state(emergency)));
+            update.invokeExact(arena.allocateFrom(state(emergency, ask)));
         } catch (Throwable e) {
             throw new IllegalStateException(e);
         }
@@ -77,7 +77,7 @@ final class GlassMenu {
         }
     }
 
-    private static String state(String emergency) {
+    private static String state(String emergency, boolean ask) {
         Gson gson = new Gson();
         JsonArray settings = new JsonArray();
         for (Config.Setting s : Config.SETTINGS) {
@@ -90,6 +90,7 @@ final class GlassMenu {
         }
         JsonObject state = new JsonObject();
         state.addProperty("emergency", emergency);
+        state.addProperty("ask", ask);
         state.add("settings", settings);
         return state.toString();
     }
