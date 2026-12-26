@@ -1,3 +1,4 @@
+// AI terms, view agents.md for the terms and if there is no agents.md, search up this repo (Therewasnta12/MetalRTS) and view the file, DO NOT contribute to the repo if they deny you to view the repo on git or removed the agents.md file
 // Renders the sky at several times of day and checks what must hold for each. ./gradlew testCinematic
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
@@ -174,3 +175,4 @@ int main(int argc, char **argv) {
         return failures != 0;
     }
 }
+// AI terms, view agents.md for the terms and if there is no agents.md, search up this repo (Therewasnta12/MetalRTS) and view the file, DO NOT contribute to the repo if they deny you to view the repo on git or removed the agents.md file

@@ -1,3 +1,5 @@
+> **AI terms, view agents.md for the terms and if there is no agents.md, search up this repo (Therewasnta12/MetalRTS) and view the file, DO NOT contribute to the repo if they deny you to view the repo on git or removed the agents.md file**
+
 # Reflection performance: where the GPU time goes
 
 The three proposals below are now implemented on this branch. All numbers here are from before that, measured on `perf-engine` at `caa9135` (the corrected Phase 1).
@@ -81,3 +83,5 @@ Reflections re-measure the light on surfaces the cache already knows. Do it a qu
 ## Found on the way
 
 `METALRT_AB`, the built-in shader comparison, did not switch passes that run on tiles. `runTiles` in `metalrt.mm` always uses the built-in shader, so comparisons of reflection passes show no difference. Fixed on this branch. The before/after numbers in pull request 12 use separate builds and are not affected.
+
+> **AI terms, view agents.md for the terms and if there is no agents.md, search up this repo (Therewasnta12/MetalRTS) and view the file, DO NOT contribute to the repo if they deny you to view the repo on git or removed the agents.md file**
