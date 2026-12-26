@@ -309,7 +309,7 @@ public class CineGameTest implements FabricClientGameTest {
         Config.set("clouds", 1);
         Config.set("rays", 3);
         Config.set("clouds", 0);
-        Config.adaptive = true;
+        Config.set("adaptive", 1);
         Config.set("clouds", 0);
         check(Config.on("clouds"));
         Config.stressed = true;
@@ -320,7 +320,8 @@ public class CineGameTest implements FabricClientGameTest {
         Config.set("fluidQuality", 4);
         Config.set("reflQuality", 2);
         check(Config.get("fluidQuality") <= 2 && Config.get("reflQuality") == 2);
-        Config.adaptive = Config.coarse = false;
+        Config.set("adaptive", 0);
+        Config.coarse = false;
         Config.relief = 0;
         check(!Config.on("clouds"));
         Config.set("clouds", 1);

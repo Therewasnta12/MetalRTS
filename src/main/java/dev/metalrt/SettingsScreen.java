@@ -22,9 +22,17 @@ final class SettingsScreen extends Screen {
     private boolean glass;
     private String emergency;
 
+    /** Only the adaptive or manual question, not the whole menu. */
+    private final boolean ask;
+
     SettingsScreen(Screen parent) {
+        this(parent, false);
+    }
+
+    SettingsScreen(Screen parent, boolean ask) {
         super(Component.literal("MetalRT Ray Tracing"));
         this.parent = parent;
+        this.ask = ask;
     }
 
     @Override
@@ -35,11 +43,17 @@ final class SettingsScreen extends Screen {
         right = left + w;
         bottom = top + h;
         emergency = emergency(); // init runs again on every resize; opening twice only refreshes
-        glass = GlassMenu.open(emergency);
+        glass = GlassMenu.open(emergency, ask);
     }
 
     private static String emergency() {
         return Config.on("emergency") ? "ON" : MetalRT.emergency() ? "AUTO" : "OFF";
+    }
+
+    /** Without glass the question is Minecraft's own; swapped here, not while drawing. */
+    @Override
+    public void tick() {
+        if (ask && !glass) minecraft.gui.setScreen(MetalRT.plainModeQuestion());
     }
 
     /** No blur or dimming over the world: the glass needs something to refract. */
@@ -61,10 +75,11 @@ final class SettingsScreen extends Screen {
                 String[] pair = event.split("=");
                 Config.set(pair[0], Integer.parseInt(pair[1]));
                 // a preset moves many other values
-                if (pair[0].equals("preset") || Config.adaptive && Config.PRIMARY.contains(pair[0])) changed = true;
+                if (pair[0].equals("preset") || pair[0].equals("adaptive")
+                        || Config.adaptive() && Config.PRIMARY.contains(pair[0])) changed = true;
             }
         }
-        if (changed || !emergency.equals(emergency())) GlassMenu.update(emergency = emergency());
+        if (changed || !emergency.equals(emergency())) GlassMenu.update(emergency = emergency(), ask);
     }
 
     private List<Config.Setting> shown() {
