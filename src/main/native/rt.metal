@@ -386,6 +386,13 @@ static float3 lampLight(Bound b, float3 p, float3 n, bool flat_, int samples, th
         float d = length(to);
         float3 dir = to / max(d, 1e-4);
         Hit h = trace(b.s, p, dir, d, SOLID);
+        // see-through ice sits with the solid blocks: go on behind it, through a few faces at most
+        float gone = 0;
+        for (int step = 0; step < 4 && h.hit && h.ice; step++) {
+            gone += h.t + 0.01;
+            h = trace(b.s, p + dir * gone, dir, max(d - gone, 0.0), SOLID);
+        }
+        h.t += gone;
         if (h.hit && !(h.emit > 0 && d - h.t < 4)) continue;  // a source cluster does not block itself (cells are 4 wide)
         // carried lights sit inside their carrier, so only blocks shadow them
         if (l.col.w < 0.5 && d > 0.8 && hitsEntity(b.entities, p, dir, d - 0.6)) continue;
@@ -464,7 +471,8 @@ kernel void resolveKernel(constant Uniforms& u [[buffer(0)]], device Cell* cells
     } else {
         float4 mean;
         for (int i = 0; i < 4; i++) mean[i] = float(atomic_load_explicit(&c.sum[i], memory_order_relaxed)) / 1024 / n;
-        float total = min(c.count + n, 64.0);  // short enough that a placed torch shows within a second or two
+        // just after a nearby change (prevCamOff.w 0.25) old light counts for little
+        float total = min(c.count + n, u.prevCamOff.w > 0.1 ? 8.0 : 64.0);  // short enough that a placed torch shows within a second or two
         c.light = packed_half4(half4(mix(float4(half4(c.light)), mean, min(n / total, 1.0))));
         c.count = total;
         c.seen = frame;
@@ -950,7 +958,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
             if (abs(hGeom.read(q).w - length(was)) < 0.03 * dist + 0.1 && m.x >= 12)
                 samples = max(m.z - m.y * m.y, 0.0) < 0.04 * m.y * m.y + 1e-3 || m.x >= 32 ? 1 : (samples + 1) / 2;
             // whole 8x8 groups rest in turn, see reflectKernel
-            rest = u.p13.x < 0.5 && cine.bolt.w <= 0 && m.x >= 32 && abs(hGeom.read(q).w - length(was)) < 0.02 * dist + 0.05 && dot(normalize(hGeom.read(q).xyz), n) > 0.9
+            rest = u.p13.x < 0.5 && u.prevCamOff.w < 0.1 && cine.bolt.w <= 0 && m.x >= 32 && abs(hGeom.read(q).w - length(was)) < 0.02 * dist + 0.05 && dot(normalize(hGeom.read(q).xyz), n) > 0.9
                 && fract(52.9829189 * fract(dot(float2(id / 8), float2(0.06711056, 0.00583715))) + u.camOff.w * 0.61803399) < u.p12.x;
         }
     }
@@ -1536,7 +1544,7 @@ kernel void temporalKernel(constant Uniforms& u [[buffer(0)]],
                 ol /= ws;
                 orf /= ws;
                 om /= ws;
-                count = min(om.x + 1, 64.0);
+                count = min(om.x + 1, u.prevCamOff.w > 0.1 ? 8.0 : 64.0);
                 float keep = rest ? 1 : min(u.p4.z, count / (count + 1));
                 if (rest) count = om.x;
                 l = mix(l, ol, keep);
@@ -2004,6 +2012,8 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
         if (!lean && (waterPx || u.p5.w > 0.5) && d > 0 && !isSky(d) && u.sunColor.w > 0.5 && dist < 64 && u.p7.y > 0 && r.a > 0) {
             float3 floorAt = unproject(u, uv, d) + u.camOff.xyz;
             float web = caustic(floorAt.xz + u.p6.xy, u.p6.z);
+            // shallow water bends light too little to gather it: none at one block deep, full from three
+            if (waterPx) web *= smoothstep(1.0, 3.0, ray_.y * dist - (floorAt.y - u.camOff.y));
             c += base * u.sunColor.rgb * web * 0.45 * u.p7.y * r.a * saturate(1 - dist / 64);
         }
         if (waves) {

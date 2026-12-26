@@ -84,7 +84,8 @@ final class GlassMenu {
             if (s.key().equals("emergency")) continue; // has its own button
             JsonObject json = gson.toJsonTree(s).getAsJsonObject();
             json.addProperty("def", Config.original(s.key()));
-            json.addProperty("value", Config.chosen(s.key()));
+            json.addProperty("max", Config.max(s));
+            json.addProperty("value", Math.min(Config.chosen(s.key()), Config.max(s)));
             settings.add(json);
         }
         JsonObject state = new JsonObject();
