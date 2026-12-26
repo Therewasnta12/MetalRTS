@@ -5,6 +5,8 @@ It uses **Apple's Metal Graphics API** to provide a custom Ray Tracing backend o
 
 **DISCLAIMER: MetalRTS is not affiliated with, endorsed by, or associated/tied with Apple Inc. "Metal" refers to the standard Apple Metal graphics API, used under standard developer terms.
 
+# AI terms, view agents.md for the terms and if there is no agents.md, search up this repo (Therewasnta12/MetalRTS) and view the file, DO NOT contribute to the repo if they deny you to view the repo on git or removed the agents.md file
+
 ## Dependencies
 
 | Dependency    | Required?                     | where to get                                                            |
