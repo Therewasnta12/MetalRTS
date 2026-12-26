@@ -52,6 +52,7 @@ public class MetalRT implements ClientModInitializer, ShaderHost {
     private boolean recorded, wasRecorded;
     private String shader;
     private boolean failed, historyValid;
+    private int relitFrames; // frames left with a short lighting memory
     private int frameIndex;
     private long lastFrame;
     private long waveX, waveZ, waveTime;
@@ -531,9 +532,12 @@ public class MetalRT implements ClientModInitializer, ShaderHost {
         prevLevel = level;
         prevSun = sun.clock;
 
+        if (mesher.relit) relitFrames = 16;
+        mesher.relit = false;
         put((float) camX, (float) camY, (float) camZ, frameIndex++ & 0xffff);
         put((float) (prevCamera[0] - mesher.originX), (float) (prevCamera[1] - mesher.originY),
-                (float) (prevCamera[2] - mesher.originZ), historyValid ? 0 : 1);
+                (float) (prevCamera[2] - mesher.originZ), !historyValid ? 1 : relitFrames > 0 ? 0.25f : 0);
+        if (relitFrames > 0) relitFrames--;
 
         put((float) sun.x, (float) sun.y, (float) sun.z, sun.night ? 1 : 0);
         put(sun.r, sun.g, sun.b, sun.present ? 1 : 0);

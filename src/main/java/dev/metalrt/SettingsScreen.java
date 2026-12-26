@@ -129,7 +129,9 @@ final class SettingsScreen extends Screen {
                 g.fill(cx, y + 5, x1 - 8, y + 21, 0xFF2B3142);
                 g.centeredText(font, s.names()[v], cx + CONTROL / 2, y + 9, TEXT);
             } else {
-                int knob = cx + (CONTROL - 4) * (v - s.min()) / (s.max() - s.min());
+                int max = Config.max(s);
+                v = Math.min(v, max);
+                int knob = cx + (CONTROL - 4) * (v - s.min()) / (max - s.min());
                 g.fill(cx, y + 17, x1 - 8, y + 19, 0xFF3A4050);
                 g.fill(cx, y + 17, knob, y + 19, ACCENT);
                 g.fill(knob, y + 14, knob + 4, y + 22, 0xFFFFFFFF);
@@ -187,7 +189,7 @@ final class SettingsScreen extends Screen {
 
     private void drag(double mx) {
         double t = Math.clamp((mx - (right - 16 - CONTROL)) / (CONTROL - 4), 0, 1);
-        Config.set(dragging.key(), dragging.min() + (int) Math.round(t * (dragging.max() - dragging.min())));
+        Config.set(dragging.key(), dragging.min() + (int) Math.round(t * (Config.max(dragging) - dragging.min())));
     }
 
     @Override

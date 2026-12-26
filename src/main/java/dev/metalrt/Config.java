@@ -80,7 +80,7 @@ final class Config {
         slider("targetFps", "Frame rate to hold", 30, 120, 60, " fps", "Used by Automatic quality.");
         toggle("autoScale", "Lower ray resolution in large windows", true, "Above about 1440p, trace one step coarser. Softer effects, faster fullscreen.");
         choice("renderScale", "Ray resolution", 2, "Quarter is about 3x faster than Half; reflections are softer.", "Full", "Half", "Quarter");
-        slider("distance", "Ray tracing distance", 2, 100, 3, " chunks", "Limited by your render distance. High values cost a lot of memory and speed.");
+        slider("distance", "Ray tracing distance", 2, 100, 3, " chunks", "Up to your render distance. High values cost a lot of memory and speed.");
         choice("farRt", "Far terrain ray tracing", 0, "Ray trace MetalRender's far terrain too. Costs memory and speed.",
                 "Ask", "On", "Off");
         slider("farDistance", "Far terrain RT distance", 16, 192, 64, " chunks", "");
@@ -288,6 +288,12 @@ final class Config {
         for (String s : text.trim().split(" ")) map.put(s.split("=")[0], Integer.parseInt(s.split("=")[1]));
         if (!VALUES.keySet().containsAll(map.keySet())) throw new IllegalStateException("unknown setting in preset: " + text);
         return map;
+    }
+
+    /** A slider's top right now: ray tracing cannot reach past the chunks the game has loaded. */
+    static int max(Setting s) {
+        if (!s.key().equals("distance")) return s.max();
+        return Math.max(s.min() + 1, net.minecraft.client.Minecraft.getInstance().options.getEffectiveRenderDistance());
     }
 
     /** The value on the settings screen: an edit, else the preset's, else the player's own. */
