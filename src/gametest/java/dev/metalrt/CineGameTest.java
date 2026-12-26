@@ -308,6 +308,24 @@ public class CineGameTest implements FabricClientGameTest {
         Config.set("autoQuality", 0);
         Config.set("clouds", 1);
         Config.set("rays", 3);
+        Config.set("clouds", 0);
+        Config.adaptive = true;
+        Config.set("clouds", 0);
+        check(Config.on("clouds"));
+        Config.stressed = true;
+        for (int i = 0; i < 100; i++) Config.govern(10, 1, 0.1f);
+        Config.stressed = false;
+        Config.govern(16.7f, 5, 0.1f);
+        check(Config.relief < 1 && Config.get("renderScale") == 2);
+        Config.set("fluidQuality", 4);
+        Config.set("reflQuality", 2);
+        check(Config.get("fluidQuality") <= 2 && Config.get("reflQuality") == 2);
+        Config.adaptive = Config.coarse = false;
+        Config.relief = 0;
+        check(!Config.on("clouds"));
+        Config.set("clouds", 1);
+        Config.set("fluidQuality", 2);
+        Config.set("reflQuality", 1);
         Config.set("preset", preset);
     }
 
