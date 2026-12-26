@@ -254,8 +254,8 @@ final class SceneMesher {
             dirty = true;
         }
         // the first geometry goes up at once; big scenes then resend less often
-        // shortcut: flowing water or lava close by keeps this at every UPLOAD_EVERY, whatever the scene size
-        boolean now = urgent && ticks - lastUpload >= UPLOAD_EVERY;
+        // shortcut: flowing water or lava close by re-uploads at this pace, at most every half second on the biggest scenes
+        boolean now = urgent && ticks - lastUpload >= Math.max(UPLOAD_EVERY, uploaded / 500_000);
         if (now || dirty && ticks % Math.max(hasScene ? UPLOAD_EVERY : 1, uploaded / 100_000) == 0
                 || farDirty && ticks % FAR_UPLOAD_EVERY == 0) {
             relit |= urgent;
@@ -385,7 +385,9 @@ final class SceneMesher {
                             }
                             out[to + 12] = color;
                             // plants are lit like leaves: evenly, their crossed planes have no useful normal
-                            out[to + 13] = props | ((look.plant() ? 6 : look.faces()[r]) << 1 | (look.plant() ? 16 : 0)) << 24; // face 6: a plant
+                            // face 6: a plant; 128: a listed light, so bounces do not count it twice
+                            out[to + 13] = props | ((look.plant() ? 6 : look.faces()[r]) << 1 | (look.plant() ? 16 : 0)
+                                    | (light > 0 ? 128 : 0)) << 24;
                             quads++;
                         }
                     }
@@ -532,39 +534,44 @@ final class SceneMesher {
         for (var e : meshes.entrySet()) if (e.getValue().quads() > 0) sorted.add(e);
         // by ground distance: reach and the fade are measured that way
         sorted.sort(Comparator.comparingInt(e -> sq(SectionPos.x(e.getKey()) - cx) + sq(SectionPos.z(e.getKey()) - cz)));
-        // New sections wait their turn, nearest first. Ones already sent always go: their data must match their shape.
-        boolean paced = hasScene && unseen <= Math.max(512, meshes.size() / 4);
-        int added = 0;
-        for (var i = sorted.iterator(); i.hasNext(); ) {
-            var e = i.next();
-            if (sent.containsKey(e.getKey())) continue;
-            if (paced && added >= NEW_QUADS) {
-                i.remove();
-                dirty = true;
-            } else added += e.getValue().quads();
-        }
         // about 500 MB with the acceleration structures; from 16 chunks the player has asked for more, about 850 MB
         int limit = radius >= 16 ? 5_000_000 : 3_000_000;
-        int total = 0, used = 0;
-        for (var e : sorted) {
-            if (total + e.getValue().quads() > limit) break;
-            total += e.getValue().quads();
+        // New sections wait their turn, nearest first. Ones already sent always go: their data must match their shape.
+        // Only what fits under the limit waits: past it, asking for another upload would never end.
+        boolean paced = hasScene && unseen <= Math.max(512, meshes.size() / 4);
+        int added = 0, total = 0, used = 0;
+        float deferred = Float.MAX_VALUE; // blocks to the nearest section left for later: nothing is promised past it
+        for (var i = sorted.iterator(); i.hasNext(); ) {
+            var e = i.next();
+            int q = e.getValue().quads();
+            if (total + q > limit) break;
+            if (!sent.containsKey(e.getKey())) {
+                if (paced && added >= NEW_QUADS) {
+                    deferred = Math.min(deferred, (float) Math.hypot(SectionPos.x(e.getKey()) - cx, SectionPos.z(e.getKey()) - cz) * 16);
+                    i.remove();
+                    dirty = true;
+                    continue;
+                }
+                added += q;
+            }
+            total += q;
             used++;
         }
         List<Map.Entry<Long, FarScene.Tile>> distant = new ArrayList<>(far.tiles.entrySet());
         distant.sort(Comparator.comparingDouble(e -> Math.hypot(FarKeys.originX(e.getKey()) - (cx << 4), FarKeys.originZ(e.getKey()) - (cz << 4))));
+        int farQuads = 0, farUsed = 0;
         for (var i = distant.iterator(); i.hasNext(); ) {
             var e = i.next();
-            if (sent.containsKey(e.getKey())) continue;
-            if (paced && added >= NEW_QUADS) {
-                i.remove();
-                dirty = true;
-            } else added += e.getValue().mesh().quads();
-        }
-        int farQuads = 0, farUsed = 0;
-        for (var e : distant) {
             int q = e.getValue().mesh().quads();
             if (total + farQuads + q > limit) break;
+            if (!sent.containsKey(e.getKey())) {
+                if (paced && added >= NEW_QUADS) {
+                    i.remove();
+                    dirty = true;
+                    continue;
+                }
+                added += q;
+            }
             farQuads += q;
             farUsed++;
         }
@@ -575,6 +582,7 @@ final class SceneMesher {
             reach = (float) Math.hypot(SectionPos.x(k) - cx, SectionPos.z(k) - cz) * 16;
         }
         if (farUsed > 0) reach = Math.max(reach, farBlocks());
+        reach = Math.min(reach, deferred);
         // corners are nearly all of the data and rarely change: send them only for sections that did
         int fresh = 0;
         for (var e : sorted.subList(0, used)) if (changed(e.getKey(), e.getValue())) fresh += e.getValue().quads();
