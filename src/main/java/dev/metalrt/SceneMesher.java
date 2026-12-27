@@ -4,6 +4,8 @@ package dev.metalrt;
 import com.pebbles_boon.metalrender.render.far.FarKeys;
 import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.client.renderer.chunk.RenderRegionCache;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
@@ -34,6 +36,11 @@ import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 
 /**
  * Turns nearby blocks into quads for the acceleration structure. Full cubes, leaves, water and small glowing
@@ -66,6 +73,10 @@ final class SceneMesher {
             return new Mesh(positions, data, lamps, quads, (int) (counts >>> 32), (int) counts, version);
         }
 
+        Mesh versioned(int v) {
+            return new Mesh(positions, data, lamps, quads, solid, glass, v);
+        }
+
         boolean sameShape(Mesh o) {
             return solid == o.solid && glass == o.glass && Arrays.equals(positions, o.positions);
         }
@@ -81,8 +92,33 @@ final class SceneMesher {
     private final LongLinkedOpenHashSet stale = new LongLinkedOpenHashSet(); // meshed sections that have changed since
     private static final int PLANT_CHUNKS = 8; // further out plant shadows and unlit cave faces are not seen, and cost faces and rays
     private final Set<Long> bare = new HashSet<>(); // sections meshed without their plants or cave faces
-    private final Map<BlockState, Look> looks = new IdentityHashMap<>();
-    private final BlockState[] states = new BlockState[4096]; // the section being meshed
+    // written on the client thread only, read by the mesh workers; replaced, never cleared, so late jobs keep theirs
+    private Map<BlockState, Look> looks = new ConcurrentHashMap<>();
+    // Meshing runs on its own small pool, on vanilla's copy of the section and its neighbours. 0: on the client thread.
+    private static final int THREADS = Integer.getInteger("metalrt.meshThreads", 2);
+    private static final int IN_FLIGHT = THREADS <= 0 ? Integer.MAX_VALUE : THREADS * 32; // handed over, not yet applied
+    private static final Executor WORKERS = THREADS <= 0 ? Runnable::run : Executors.newFixedThreadPool(THREADS, task -> {
+        Thread t = new Thread(task, "MetalRT mesher");
+        t.setDaemon(true);
+        t.setPriority(Thread.NORM_PRIORITY - 1); // the render thread goes first
+        return t;
+    });
+    private static final ThreadLocal<BlockState[]> STATES = ThreadLocal.withInitial(() -> new BlockState[4096]);
+    // the newest job of each section: a result that has been replaced or removed here is never applied
+    private final Map<Long, CompletableFuture<Built>> flying = new LinkedHashMap<>();
+    private RenderRegionCache regions;
+
+    /** A mesh without its version, which only the client thread hands out. */
+    private record Built(Mesh mesh, boolean bare) {}
+
+    /** What a job needs besides the region: nothing in it is read from the level by a worker. */
+    private record Job(BlockAndTintGetter view, long here, int chunks, boolean plants, boolean skyLight,
+            Map<BlockState, Look> looks) {
+        /** Whether this column, at most one away from the meshed one, was loaded when the job was made. */
+        boolean loaded(int x, int z) {
+            return (chunks >> ((x >> 4) - SectionPos.x(here) + 1 + 3 * ((z >> 4) - SectionPos.z(here) + 1)) & 1) != 0;
+        }
+    }
     private ClientLevel level;
 
     /** What a block state is made of. The same for every block of that state, and slow to find out from its name. */
@@ -144,7 +180,7 @@ final class SceneMesher {
 
     void changed(int x, int y, int z) {
         long key = SectionPos.asLong(x, y, z);
-        if (!meshes.containsKey(key)) return;
+        if (!meshes.containsKey(key) && !flying.containsKey(key)) return;
         if (centre != Long.MIN_VALUE && near(x, z, URGENT_CHUNKS)) stale.addAndMoveToFirst(key);
         else stale.add(key);
     }
@@ -176,6 +212,7 @@ final class SceneMesher {
             radius = wantedRadius();
             offsets = offsets(radius);
             meshes.clear();
+            flying.clear();
             far.tiles.clear();
             queue.clear();
             waiting.clear();
@@ -185,13 +222,14 @@ final class SceneMesher {
             sent.clear();
             stale.clear();
             bare.clear();
-            looks.clear();
+            looks = new ConcurrentHashMap<>();
             Cutout.clear(); // a resource reload brings new models
             lamps = new float[0];
             Native.setScene(vertices, data, 0, table, 0);
         }
         if (world == null) return;
         ticks++;
+        regions = new RenderRegionCache(); // copies are shared between neighbours, and only good for this tick
         int cx = player.getX() >> 4, cy = player.getY() >> 4, cz = player.getZ() >> 4;
         long here = SectionPos.asLong(cx, cy, cz);
         if (here != centre) {
@@ -204,6 +242,8 @@ final class SceneMesher {
             // an unloaded chunk goes too: far terrain stands in for it, and both at once would be doubled
             boolean removed = meshes.keySet().removeIf(k -> Math.abs(SectionPos.x(k) - cx) > radius
                     || Math.abs(SectionPos.z(k) - cz) > radius || !world.getChunkSource().hasChunk(SectionPos.x(k), SectionPos.z(k)));
+            flying.keySet().removeIf(k -> Math.abs(SectionPos.x(k) - cx) > radius
+                    || Math.abs(SectionPos.z(k) - cz) > radius || !world.getChunkSource().hasChunk(SectionPos.x(k), SectionPos.z(k)));
             bare.retainAll(meshes.keySet());
             // ahead of everything else waiting, nearest first: these are the grass at the player's feet
             bare.stream().filter(k -> near(SectionPos.x(k), SectionPos.z(k), PLANT_CHUNKS))
@@ -211,6 +251,7 @@ final class SceneMesher {
                     .forEach(k -> stale.addAndMoveToFirst(k));
             dirty |= moved || removed;
         }
+        apply();
         if (queue.isEmpty()) {
             waiting.clear();
             refill(cx, cy, cz);
@@ -225,21 +266,24 @@ final class SceneMesher {
         }
         for (long end = System.nanoTime() + CHANGED_NANOS; !stale.isEmpty() && System.nanoTime() < end; ) {
             long k = stale.removeFirstLong();
-            if (meshes.containsKey(k)) scan(SectionPos.x(k), SectionPos.y(k), SectionPos.z(k));
+            if (meshes.containsKey(k) || flying.containsKey(k)) // a change close by is seen: no tick of delay for it
+                scan(SectionPos.x(k), SectionPos.y(k), SectionPos.z(k), near(SectionPos.x(k), SectionPos.z(k), URGENT_CHUNKS));
         }
         // a world that is mostly missing is worth a little frame rate: fill it twice as fast
         long end = System.nanoTime() + (unseen > Math.max(512, meshes.size() / 4) ? 2 : 1) * FIRST_PASS_NANOS;
-        for (int i = 0, meshed = 0; i < (unseen > 0 ? 2048 : 64) && !queue.isEmpty(); i++) {
+        for (int i = 0, meshed = 0; i < (unseen > 0 ? 2048 : 64) && !queue.isEmpty() && flying.size() < IN_FLIGHT; i++) {
             if (unseen > 0 ? System.nanoTime() > end : meshed >= BUDGET) break;
             int[] s = queue.poll();
             unseen--;
             if (!world.getChunkSource().hasChunk(s[0], s[2])) {
                 waiting.add(s);
+                flying.remove(SectionPos.asLong(s[0], s[1], s[2]));
                 if (meshes.remove(SectionPos.asLong(s[0], s[1], s[2])) != null) dirty = true;
                 continue;
             }
-            if (scan(s[0], s[1], s[2])) meshed++;
+            if (scan(s[0], s[1], s[2], false)) meshed++;
         }
+        apply(); // whatever is already done, which with no workers is everything
         if (farBlocks() > 0) {
             if (far.update(world, cx, cz, radius, farBlocks(), versions)) farDirty = true;
         } else if (!far.tiles.isEmpty()) {
@@ -282,7 +326,9 @@ final class SceneMesher {
             int sx = cx + SectionPos.x(o), sy = cy + SectionPos.y(o), sz = cz + SectionPos.z(o);
             if (sy < level.getMinSectionY() || sy > level.getMaxSectionY()) continue;
             // unseen sections first
-            (meshes.containsKey(SectionPos.asLong(sx, sy, sz)) ? seen : queue).add(new int[] { sx, sy, sz });
+            long key = SectionPos.asLong(sx, sy, sz);
+            if (meshes.containsKey(key)) seen.add(new int[] { sx, sy, sz });
+            else if (!flying.containsKey(key)) queue.add(new int[] { sx, sy, sz });
         }
         unseen = queue.size();
         queue.addAll(seen);
@@ -300,45 +346,92 @@ final class SceneMesher {
         return v * v;
     }
 
-    private boolean scan(int sx, int sy, int sz) {
+    /** Meshes a section: now, or on a worker to be applied by a later tick. True if it has blocks. */
+    private boolean scan(int sx, int sy, int sz, boolean now) {
         if (sy < level.getMinSectionY() || sy > level.getMaxSectionY() || !level.getChunkSource().hasChunk(sx, sz)) return false;
         LevelChunkSection section = level.getChunk(sx, sz).getSection(level.getSectionIndexFromSectionY(sy));
-        Mesh mesh = section.hasOnlyAir() ? Mesh.of(new int[0], 0, new float[0], 0) : mesh(section, sx << 4, sy << 4, sz << 4);
         long key = SectionPos.asLong(sx, sy, sz);
-        Mesh old = meshes.get(key);
-        boolean real = !section.hasOnlyAir();
-        if (old != null && old.sameShape(mesh)) {
-            if (Arrays.equals(old.data(), mesh.data()) && Arrays.equals(old.lamps(), mesh.lamps())) return real;
-            // only light or colour changed: the acceleration structure can stay
-            mesh = new Mesh(mesh.positions(), mesh.data(), mesh.lamps(), mesh.quads(), mesh.solid(), mesh.glass(), old.version());
+        if (section.hasOnlyAir()) {
+            flying.remove(key);
+            store(key, new Built(Mesh.of(new int[0], 0, new float[0], 0), bare.contains(key)), false);
+            return false;
         }
+        Job job = job(section, key);
+        if (now) {
+            flying.remove(key);
+            store(key, mesh(job), true);
+        } else flying.put(key, CompletableFuture.supplyAsync(() -> mesh(job), WORKERS));
+        return true;
+    }
+
+    /** Everything about a section that only the client thread may find out. */
+    private Job job(LevelChunkSection section, long here) {
+        int sx = SectionPos.x(here), sy = SectionPos.y(here), sz = SectionPos.z(here), chunks = 0;
+        BlockPos corner = new BlockPos(sx << 4, sy << 4, sz << 4);
+        // looks come from names, models and textures, none of them safe off this thread
+        section.getStates().getAll(state -> {
+            if (!state.isAir() && !looks.containsKey(state)) looks.put(state, Look.of(level, state, corner));
+        });
+        for (int z = 0; z < 3; z++)
+            for (int x = 0; x < 3; x++)
+                if (level.getChunkSource().hasChunk(sx + x - 1, sz + z - 1)) chunks |= 1 << (x + 3 * z);
+        // a section that has its plants keeps them a little past the edge, or walking to and fro rebuilds it
+        boolean plants = near(sx, sz, PLANT_CHUNKS)
+                || meshes.containsKey(here) && !bare.contains(here) && near(sx, sz, PLANT_CHUNKS + 3);
+        return new Job(regions.createRegion(level, here), here, chunks, plants, level.dimensionType().hasSkyLight(), looks);
+    }
+
+    /** Takes over the finished jobs, oldest first. */
+    private void apply() {
+        for (var i = flying.entrySet().iterator(); i.hasNext(); ) {
+            var e = i.next();
+            if (!e.getValue().isDone()) continue;
+            i.remove();
+            if (!level.getChunkSource().hasChunk(SectionPos.x(e.getKey()), SectionPos.z(e.getKey()))) continue;
+            try {
+                store(e.getKey(), e.getValue().join(), true);
+            } catch (CompletionException ex) { // the section keeps what it had, and the rescan tries again
+                MetalRT.LOG.warn("Could not mesh a section", ex);
+            }
+        }
+    }
+
+    private void store(long key, Built built, boolean real) {
+        if (built.bare()) bare.add(key);
+        else if (real) bare.remove(key);
+        Mesh mesh = built.mesh(), old = meshes.get(key);
+        if (old != null && old.sameShape(mesh)) {
+            if (Arrays.equals(old.data(), mesh.data()) && Arrays.equals(old.lamps(), mesh.lamps())) return;
+            // only light or colour changed: the acceleration structure can stay
+            mesh = mesh.versioned(old.version());
+        } else if (real) mesh = mesh.versioned(++versions[0]);
         meshes.put(key, mesh);
         if (old != null || mesh.quads() > 0) dirty = true;
-        if (old != null && near(sx, sz, URGENT_CHUNKS)) urgent = true;
-        return real;
+        if (old != null && near(SectionPos.x(key), SectionPos.z(key), URGENT_CHUNKS)) urgent = true;
     }
 
     /** The state at a position in or next to the section; outside it the level is asked, which is far slower. */
-    private BlockState stateAt(int x, int y, int z, BlockPos at) {
-        return ((x | y | z) & ~15) == 0 ? states[y << 8 | z << 4 | x] : level.getBlockState(at);
+    private static BlockState stateAt(Job job, BlockState[] states, int x, int y, int z, BlockPos at) {
+        return ((x | y | z) & ~15) == 0 ? states[y << 8 | z << 4 | x] : job.view().getBlockState(at);
     }
 
     private boolean near(int sx, int sz, int chunks) {
         return Math.max(Math.abs(sx - SectionPos.x(centre)), Math.abs(sz - SectionPos.z(centre))) <= chunks;
     }
 
-    private Mesh mesh(LevelChunkSection section, int bx, int by, int bz) {
-        long start = System.nanoTime(), here = SectionPos.asLong(bx >> 4, by >> 4, bz >> 4);
-        // a section that has its plants keeps them a little past the edge, or walking to and fro rebuilds it
-        boolean plants = near(bx >> 4, bz >> 4, PLANT_CHUNKS)
-                || meshes.containsKey(here) && !bare.contains(here) && near(bx >> 4, bz >> 4, PLANT_CHUNKS + 3);
-        bare.remove(here);
-        for (int i = 0; i < 4096; i++) states[i] = section.getBlockState(i & 15, i >> 8, i >> 4 & 15);
+    /** Runs on a worker: the job's view and looks are all it may read. */
+    private static Built mesh(Job job) {
+        long start = System.nanoTime(), here = job.here();
+        int bx = SectionPos.x(here) << 4, by = SectionPos.y(here) << 4, bz = SectionPos.z(here) << 4;
+        BlockAndTintGetter view = job.view();
+        boolean plants = job.plants(), isBare = false;
+        BlockState[] states = STATES.get();
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int i = 0; i < 4096; i++) states[i] = view.getBlockState(pos.set(bx + (i & 15), by + (i >> 8), bz + (i >> 4 & 15)));
         int[] out = new int[256];
         int quads = 0;
         // neighbouring sources of one colour merge per 4x4x4 cell: a lava lake is not thousands of lights
         Map<Long, float[]> cells = new LinkedHashMap<>();  // x, y, z sums, light, rgb, count
-        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         BlockPos.MutableBlockPos next = new BlockPos.MutableBlockPos();
         for (int y = 0; y < 16; y++)
             for (int z = 0; z < 16; z++)
@@ -347,28 +440,27 @@ final class SceneMesher {
                     if (state.isAir()) continue;
                     FluidState fluid = state.getFluidState();
                     pos.set(bx + x, by + y, bz + z);
-                    Look look = looks.get(state);
-                    if (look == null) looks.put(state, look = Look.of(level, state, pos));
+                    Look look = job.looks().get(state);
                     String name = look.name();
                     int light = look.light(), color = look.color();
                     boolean glass = look.glass(), ice = look.ice(), cube = look.cube();
-                    boolean open = !cube && state.getCollisionShape(level, pos).isEmpty();
+                    boolean open = !cube && state.getCollisionShape(view, pos).isEmpty();
                     boolean liquid = open && !fluid.isEmpty();
                     boolean water = liquid && light == 0;
                     // shaped blocks (slabs, stairs, fences, doors, panes...) use their outline
                     float[] shape = look.shape();
                     List<AABB> boxes = cube || liquid || shape != null ? List.of()
-                            : !open ? state.getShape(level, pos).toAabbs()
+                            : !open ? state.getShape(view, pos).toAabbs()
                             : light > 0 ? List.of(new AABB(0.35, 0.35, 0.35, 0.65, 0.65, 0.65)) : List.of();
                     if (!cube && !liquid && boxes.isEmpty() && shape == null) continue;
                     int props = water ? look.waterProps() : look.props();
                     int count = cube || liquid ? 1 : boxes.size(), before = quads;
-                    float[] corners = liquid ? fluidCorners(fluid.getType(), x, y, z, pos) : null;
-                    if (shape != null && look.plant() && !plants) bare.add(here);
+                    float[] corners = liquid ? fluidCorners(job, states, fluid.getType(), x, y, z, pos) : null;
+                    if (shape != null && look.plant() && !plants) isBare = true;
                     else if (shape != null) {
                         Vec3 at = state.getOffset(pos);
                         float ox = x + (float) at.x, oy = y + (float) at.y, oz = z + (float) at.z;
-                        color = lit(color, pos);
+                        color = lit(view, color, pos);
                         for (int r = 0; r < look.faces().length; r++) {
                             if ((quads + 1) * Mesh.STRIDE > out.length) out = Arrays.copyOf(out, out.length * 2);
                             int to = quads * Mesh.STRIDE;
@@ -391,19 +483,19 @@ final class SceneMesher {
                             if (cube || liquid) {
                                 next.setWithOffset(pos, dir);
                                 // an unloaded neighbour reads as air and would wall off the sea at the edge of the world
-                                if (liquid && !level.getChunkSource().hasChunk(next.getX() >> 4, next.getZ() >> 4)) continue;
-                                BlockState other = stateAt(x + dir.getStepX(), y + dir.getStepY(), z + dir.getStepZ(), next);
+                                if (liquid && !job.loaded(next.getX(), next.getZ())) continue;
+                                BlockState other = stateAt(job, states, x + dir.getStepX(), y + dir.getStepY(), z + dir.getStepZ(), next);
                                 if (other.isSolidRender() || (liquid && !other.getFluidState().isEmpty())
                                         || (cube && other.getBlock() == state.getBlock())) continue;
-                                color = lit(color, next);
+                                color = lit(view, color, next);
                                 // far off, a face in total darkness is a cave nobody sees: leaving it out covers more ground
-                                if (cube && !plants && level.dimensionType().hasSkyLight() && color >>> 24 == 0 && other.getFluidState().isEmpty()) {
-                                    bare.add(here);
+                                if (cube && !plants && job.skyLight() && color >>> 24 == 0 && other.getFluidState().isEmpty()) {
+                                    isBare = true;
                                     continue;
                                 }
                             } else {
                                 AABB b = boxes.get(box);
-                                color = lit(color, pos);
+                                color = lit(view, color, pos);
                                 x0 = (float) b.minX;
                                 y0 = (float) b.minY;
                                 z0 = (float) b.minZ;
@@ -441,23 +533,23 @@ final class SceneMesher {
             lamps[at++] = c[4];
         }
         Native.timed("cpu.mesher.section", start);
-        return Mesh.of(out, quads, lamps, ++versions[0]);
+        return new Built(Mesh.of(out, quads, lamps, 0), isBare);
     }
 
     /** The surface height at each corner of a fluid block, as vanilla draws it: index x + 2z. */
-    private float[] fluidCorners(Fluid type, int x, int y, int z, BlockPos pos) {
+    private static float[] fluidCorners(Job job, BlockState[] states, Fluid type, int x, int y, int z, BlockPos pos) {
         BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
-        float self = height(type, x, y, z, pos, at);
+        float self = height(job, states, type, x, y, z, pos, at);
         float[] out = new float[4];
         for (int i = 0; i < 4; i++) {
             int dx = (i & 1) * 2 - 1, dz = (i >> 1) * 2 - 1;
-            float a = height(type, x + dx, y, z, pos, at), b = height(type, x, y, z + dz, pos, at);
+            float a = height(job, states, type, x + dx, y, z, pos, at), b = height(job, states, type, x, y, z + dz, pos, at);
             if (self >= 1 || a >= 1 || b >= 1) {
                 out[i] = 1;
                 continue;
             }
             float sum = 0, weight = 0;
-            float d = a > 0 || b > 0 ? height(type, x + dx, y, z + dz, pos, at) : -1;
+            float d = a > 0 || b > 0 ? height(job, states, type, x + dx, y, z + dz, pos, at) : -1;
             if (d >= 1) {
                 out[i] = 1;
                 continue;
@@ -474,16 +566,16 @@ final class SceneMesher {
     }
 
     /** 1 for a column of the fluid, its own height, 0 for an opening, -1 for a solid block. */
-    private float height(Fluid type, int x, int y, int z, BlockPos pos, BlockPos.MutableBlockPos at) {
+    private static float height(Job job, BlockState[] states, Fluid type, int x, int y, int z, BlockPos pos, BlockPos.MutableBlockPos at) {
         at.set((pos.getX() & ~15) + x, (pos.getY() & ~15) + y, (pos.getZ() & ~15) + z);
         // an unloaded column reads as air and would tilt the water at the border: leave it out, like a wall
-        if (((x | z) & ~15) != 0 && !level.getChunkSource().hasChunk(at.getX() >> 4, at.getZ() >> 4)) return -1;
-        BlockState state = stateAt(x, y, z, at);
+        if (((x | z) & ~15) != 0 && !job.loaded(at.getX(), at.getZ())) return -1;
+        BlockState state = stateAt(job, states, x, y, z, at);
         FluidState fluid = state.getFluidState();
         if (!fluid.getType().isSame(type)) return state.isSolid() ? -1 : 0;
         float own = fluid.getOwnHeight();
         at.move(Direction.UP);
-        return stateAt(x, y + 1, z, at).getFluidState().getType().isSame(type) ? 1 : own;
+        return stateAt(job, states, x, y + 1, z, at).getFluidState().getType().isSame(type) ? 1 : own;
     }
 
     /** Lowers the top corners of a fluid face, so flowing water and lava run downhill instead of in steps. */
@@ -504,8 +596,8 @@ final class SceneMesher {
     }
 
     /** Vanilla's light in front of a face goes in the colour's top byte. */
-    private int lit(int color, BlockPos at) {
-        return color & 0xFFFFFF | level.getBrightness(LightLayer.SKY, at) << 28 | level.getBrightness(LightLayer.BLOCK, at) << 24;
+    private static int lit(BlockAndTintGetter view, int color, BlockPos at) {
+        return color & 0xFFFFFF | view.getBrightness(LightLayer.SKY, at) << 28 | view.getBrightness(LightLayer.BLOCK, at) << 24;
     }
 
     /** Four corners of one box face; Direction order matches FACE_N in rt.metal. */
@@ -532,7 +624,7 @@ final class SceneMesher {
         int limit = radius >= 16 ? 5_000_000 : 3_000_000;
         // New sections wait their turn, nearest first. Ones already sent always go: their data must match their shape.
         // Only what fits under the limit waits: past it, asking for another upload would never end.
-        boolean paced = hasScene && unseen <= Math.max(512, meshes.size() / 4);
+        boolean paced = hasScene && unseen + flying.size() <= Math.max(512, meshes.size() / 4);
         int added = 0, total = 0, used = 0;
         float deferred = Float.MAX_VALUE; // blocks to the nearest section left for later: nothing is promised past it
         for (var i = sorted.iterator(); i.hasNext(); ) {
