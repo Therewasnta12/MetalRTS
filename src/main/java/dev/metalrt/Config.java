@@ -80,6 +80,8 @@ final class Config {
         slider("targetFps", "Frame rate to hold", 30, 120, 60, " fps", "Used by Automatic quality.");
         toggle("autoScale", "Lower ray resolution in large windows", true, "Above about 1440p, trace one step coarser. Softer effects, faster fullscreen.");
         choice("renderScale", "Ray resolution", 2, "Quarter is about 3x faster than Half; reflections are softer.", "Full", "Half", "Quarter");
+        toggle("distanceSync", "Match render distance", false,
+                "Ray tracing distance follows MetalRender's render distance. Moving the distance slider turns this off.");
         slider("distance", "Ray tracing distance", 2, 100, 3, " chunks", "Up to your render distance. High values cost a lot of memory and speed.");
         choice("farRt", "Far terrain ray tracing", 0, "Ray trace MetalRender's far terrain too. Costs memory and speed.",
                 "Ask", "On", "Off");
@@ -303,6 +305,9 @@ final class Config {
     /** The value on the settings screen: an edit, else the preset's, else the player's own. */
     static int chosen(String key) {
         if (adaptive() && PRIMARY.contains(key)) return 1;
+        // the near terrain MetalRender draws is the game's render distance; the stored value is kept for switching back
+        if (key.equals("distance") && VALUES.get("distanceSync") != 0)
+            return net.minecraft.client.Minecraft.getInstance().options.getEffectiveRenderDistance();
         int own = VALUES.get(key);
         if (key.equals("preset") || VALUES.get("preset") == 0) return own;
         return EDITS.getOrDefault(key, PRESETS.get(VALUES.get("preset")).getOrDefault(key, own));
@@ -336,6 +341,7 @@ final class Config {
 
     static void set(String key, int value) {
         if (adaptive() && PRIMARY.contains(key)) return;
+        if (key.equals("distance")) VALUES.put("distanceSync", 0);
         if (key.equals("preset")) {
             if (value != VALUES.put(key, value)) EDITS.clear();
         } else if (VALUES.get("preset") != 0 && PRESETS.get(VALUES.get("preset")).containsKey(key)) {
