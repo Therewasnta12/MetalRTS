@@ -11,6 +11,7 @@ final class Materials {
         int rgb = mapColor;
         if (light > 0) rgb = lightColor(name);  // for light sources this is the colour they emit
         if (rgb == 0 && name.contains("glass")) rgb = 0xFFFFFF;  // clear glass has no map colour, and tints nothing
+        if (name.equals("tinted_glass")) rgb = 0x101010;  // made to stop light
         // worn iron fittings are far darker than their map colour
         if (name.contains("anvil") || name.contains("chain") || name.contains("cauldron") || name.contains("hopper")) rgb = 0x8F8F8F;
         // metals reflect by these values, not by their map colour (measured reflectance, gamma encoded)
