@@ -78,7 +78,7 @@ final class Fluids {
     }
 
     /** Once per game tick while ray tracing is running. */
-    static void tick(ClientLevel world, Entity viewer, List<float[]> lamps) {
+    static void tick(ClientLevel world, Entity viewer, float[] lamps) {
         if (!Config.on("fluids")) {
             if (running) clear();
             return;
@@ -91,7 +91,7 @@ final class Fluids {
         eyeZ = viewer.getZ();
         lavaNear = false;
         if (Config.on("lavaBubbles") || Config.on("lavaHaze"))
-            for (float[] l : lamps) if ((int) l[4] == LAVA_RGB && distance(l[0], l[1], l[2]) < 64) {
+            for (int i = 0; i < lamps.length; i += 5) if ((int) lamps[i + 4] == LAVA_RGB && distance(lamps[i], lamps[i + 1], lamps[i + 2]) < 64) {
                 lavaNear = true;
                 break;
             }

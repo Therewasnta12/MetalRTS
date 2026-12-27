@@ -117,6 +117,21 @@ tasks.register('testCinematic', Exec) {
             'src/main/native/cinematic.metal', 'build/sky.png'
 }
 
+// Rust against the Java it replaced, on random input; needs no game: ./gradlew checkRust
+sourceSets {
+    check {
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += sourceSets.main.output
+    }
+}
+tasks.register('checkRust', JavaExec) {
+    dependsOn 'processResources' // the dylib is loaded from the built resources
+    classpath = sourceSets.check.runtimeClasspath
+    mainClass = 'dev.metalrt.RustCheck'
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
+}
+
 loom.runs.configureEach {
     vmArg "--enable-native-access=ALL-UNNAMED"
 }

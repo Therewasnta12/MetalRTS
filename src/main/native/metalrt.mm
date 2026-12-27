@@ -785,6 +785,30 @@ extern "C" JNIEXPORT jlong JNICALL JNI(splitQuads)(JNIEnv *env, jclass, jintArra
     return (jlong) counts;
 }
 
+extern "C" float metalrt_select_lamps(const float *lamps, size_t count, const double *eye, const int32_t *origin,
+        float *out, size_t room);
+
+// appends at light number `at` of the direct buffer; see Lamps.java for the layout
+extern "C" JNIEXPORT jfloat JNICALL JNI(selectLamps)(JNIEnv *env, jclass, jfloatArray lamps, jint count, jdouble eyeX,
+        jdouble eyeY, jdouble eyeZ, jint originX, jint originY, jint originZ, jobject out, jint at, jint room) {
+    float *to = (float *) env->GetDirectBufferAddress(out);
+    if (!to || count < 0 || at < 0 || room < 0 || env->GetArrayLength(lamps) < count * 5LL
+            || env->GetDirectBufferCapacity(out) < (at + (jlong) room) * 32) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "lamp arrays too short");
+        return 0;
+    }
+    const double eye[] = {eyeX, eyeY, eyeZ};
+    const int32_t origin[] = {originX, originY, originZ};
+    float *in = (float *) env->GetPrimitiveArrayCritical(lamps, nullptr);
+    if (!in) {
+        env->ThrowNew(env->FindClass("java/lang/OutOfMemoryError"), "could not pin lamp array");
+        return 0;
+    }
+    float reach = metalrt_select_lamps(in, count, eye, origin, to + at * 8, room);
+    env->ReleasePrimitiveArrayCritical(lamps, in, JNI_ABORT);
+    return reach;
+}
+
 extern "C" JNIEXPORT void JNICALL JNI(setScene)(JNIEnv *env, jclass, jobject verts, jobject quads, jint quadCount,
                                               jobject sections, jint sectionCount) {
     Timed timed{"cpu.setScene"};
