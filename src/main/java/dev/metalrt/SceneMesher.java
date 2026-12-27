@@ -61,21 +61,9 @@ final class SceneMesher {
         static final int STRIDE = 14; // while building, both sit interleaved
 
         static Mesh of(int[] interleaved, int quads, float[] lamps, int version) {
-            int[] positions = new int[quads * 12], data = new int[quads * 2], start = new int[4];
-            for (int q = 0; q < quads; q++) start[kind(interleaved, q) + 1]++;
-            int solid = start[1], glass = start[2];
-            start[2] += solid;
-            for (int q = 0; q < quads; q++) {
-                int to = start[kind(interleaved, q)]++;
-                System.arraycopy(interleaved, q * STRIDE, positions, to * 12, 12);
-                System.arraycopy(interleaved, q * STRIDE + 12, data, to * 2, 2);
-            }
-            return new Mesh(positions, data, lamps, quads, solid, glass, version);
-        }
-
-        private static int kind(int[] interleaved, int q) {
-            int flags = interleaved[q * STRIDE + 13] >>> 24;
-            return (flags & 1) != 0 ? 2 : (flags & 32) != 0 ? 1 : 0;
+            int[] positions = new int[quads * 12], data = new int[quads * 2];
+            long counts = Native.splitQuads(interleaved, quads, positions, data);
+            return new Mesh(positions, data, lamps, quads, (int) (counts >>> 32), (int) counts, version);
         }
 
         boolean sameShape(Mesh o) {
