@@ -72,6 +72,7 @@ constexpr sampler lutSampler(filter::linear, address::clamp_to_edge);
 constexpr sampler panorama(filter::linear, s_address::repeat, t_address::clamp_to_edge);
 
 // scene light to linear screen light; each channel saturates on its own, so sunsets keep their colour
+static float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 static float3 filmic(float3 c) { return 1 - exp(-c); }
 
 // The eye adapts: twilight is thousands of times fainter than noon but must not look black.
@@ -352,8 +353,8 @@ static float sunAt(Bound b, float3 p, float3 n) {
 
 // Direct light from the list. Each sample picks one source in proportion to what it would give here (weighted
 // reservoir), then checks it with one shadow ray, so the cost stays the same for 1 source or 256.
-// flat_: foliage and entities, lit from any side.
-static float3 lampLight(Bound b, float3 p, float3 n, bool flat_, int samples, thread uint& seed) {
+// flat_: foliage and entities, lit from any side. seen: the share of the sources tried that nothing hid.
+static float3 lampLight(Bound b, float3 p, float3 n, bool flat_, int samples, thread uint& seed, thread float& seen) {
     int count = int(b.u.p11.x);
     samples = min(samples, 4);
     int pick[4] = {-1, -1, -1, -1};
@@ -378,11 +379,13 @@ static float3 lampLight(Bound b, float3 p, float3 n, bool flat_, int samples, th
             }
     }
     float3 sum = 0;
+    int tried = 0, open = 0;
     for (int k = 0; k < samples; k++) {
         if (pick[k] < 0) continue;
+        tried++;
         Lamp l = b.lamps[pick[k]];
         // a random point of the flame, not its centre: shadows get a soft edge that widens with distance
-        float3 to = l.pos.xyz + (float3(rnd(seed), rnd(seed), rnd(seed)) - 0.5) * 0.35 - p;
+        float3 to = l.pos.xyz + (float3(rnd(seed), rnd(seed), rnd(seed)) - 0.5) * 0.15 - p;  // wider blurs the shape of small holes
         float d = length(to);
         float3 dir = to / max(d, 1e-4);
         Hit h = trace(b.s, p, dir, d, SOLID);
@@ -397,7 +400,9 @@ static float3 lampLight(Bound b, float3 p, float3 n, bool flat_, int samples, th
         // carried lights sit inside their carrier, so only blocks shadow them
         if (l.col.w < 0.5 && d > 0.8 && hitsEntity(b.entities, p, dir, d - 0.6)) continue;
         sum += light[k] * (total / weight[k]);
+        open++;
     }
+    seen = tried ? float(open) / tried : 1;
     return sum / samples * b.u.p4.y;
 }
 
@@ -412,7 +417,8 @@ static float3 leaving(Bound b, float3 p, Hit h, float4 arriving) {
 // One new sample of the light arriving at a face: sun, one listed light, and one ray onwards. That ray reads the
 // face it lands on, so light keeps bouncing from frame to frame at the price of one bounce.
 static float4 gather(Bound b, float3 p, float3 n, thread uint& seed) {
-    float4 got = float4(lampLight(b, p, n, false, 1, seed), sunAt(b, p, n));
+    float seen;
+    float4 got = float4(lampLight(b, p, n, false, 1, seed, seen), sunAt(b, p, n));
     if (b.u.p0.x > 1) {
         float3 rd = cosineDir(n, float2(rnd(seed), rnd(seed)));
         Hit h = trace(b.s, p, rd, 32, SOLID);
@@ -1039,8 +1045,17 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
         lamp = 0;
         rest = false;
     } else if (u.p11.x > 0 && !rest) {
-        lamp += lampLight(b, o, n, foliage, samples < stride ? 1 : int(u.p11.y), seed);
+        float seen;
+        lamp += lampLight(b, o, n, foliage, samples < stride ? 1 : int(u.p11.y), seed, seen);
         lamp *= min(1.0, 4 / max(max3(lamp.x, lamp.y, lamp.z), 1e-4));
+        // the game's picture has block light that passes through everything: where the source is hidden, take some
+        // back, or fences and trapdoors cast no shadow. Exclusive lighting removes it properly.
+        if (u.p13.y < 0.5 && surf.hit && !foliage && !surf.water) {
+            float2 l = float2(surf.lightmap >> 4, surf.lightmap & 15) / 15;
+            l = l / (4 - 3 * l);
+            float block = luma(u.blockLight.rgb) * l.y;
+            ao *= 1 - 0.7 * block / (block + luma(u.ambient.rgb + u.skyLight.rgb * l.x) + 0.04) * (1 - seen);
+        }
     }
 
     if (cine.bolt.w > 0 && !distant) {  // lightning: a tall thin lamp, checked with one shadow ray somewhere along it
@@ -1069,7 +1084,6 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
 static float3 toLinear(float3 c) { return pow(max(c, 0.0), float3(2.2)); }
 static float3 toDisplay(float3 c) { return pow(max(c, 0.0), float3(1 / 2.2)); }
 
-static float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
 // roughness above this has no visible mirror image: reflections fade out towards it
 static float reflFade(float rough) { return 1 - smoothstep(0.7, 0.85, rough); }

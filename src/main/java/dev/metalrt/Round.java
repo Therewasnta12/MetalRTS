@@ -38,14 +38,14 @@ public final class Round {
         float a = h.at(x, z), b = h.at(x + dx, z + dz), d = b - a;
         int along = dx != 0 ? x : z;
         // no corner is known past the section's side: stay straight there
-        float from = along > 0 ? tangent((b - h.at(x - dx, z - dz)) / 2, d) : d;
-        float to = along + 1 < 16 ? tangent((h.at(x + 2 * dx, z + 2 * dz) - a) / 2, d) : d;
+        float from = along > 0 ? tangent(a - h.at(x - dx, z - dz), d) : d;
+        float to = along + 1 < 16 ? tangent(h.at(x + 2 * dx, z + 2 * dz) - b, d) : d;
         return new float[] { from - d, to - d };
     }
 
-    /** Monotone: the curve never passes above or below the two corners it joins. */
+    /** The gentler of this edge's slope and its neighbour's: rounds the crease, never overshoots a corner. */
     private static float tangent(float m, float d) {
-        return m * d <= 0 ? 0 : Math.abs(m) > 3 * Math.abs(d) ? 3 * d : m;
+        return m * d <= 0 ? 0 : Math.abs(m) < Math.abs(d) ? m : d;
     }
 
     private static float bulge(float[] e, float s) {
