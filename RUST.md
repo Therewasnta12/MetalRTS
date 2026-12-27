@@ -23,6 +23,8 @@ Unmeasured: these remove work by construction, but nothing has been timed.
 - The mesh split is one counting pass and one copy pass, straight into Java's arrays, with no Rust allocation.
 - No Rust threads. Both jobs are small and run on game threads; more threads on an M2 would compete with Minecraft
   for the four fast cores and share memory bandwidth with the GPU.
+  Section meshing is threaded in Java instead, and calls the quad split from those threads: see
+  [CPU-THREADING.md](CPU-THREADING.md).
 - Scene updates are partly incremental: only changed sections send vertices again, but material data (8 bytes a
   quad) is still resent in full on every upload. That is unchanged here.
 
@@ -30,7 +32,7 @@ Unmeasured: these remove work by construction, but nothing has been timed.
 
 | Component | Why |
 |---|---|
-| Section meshing (`SceneMesher.mesh`) | Reads block states for every block; only Java can, and a JNI call per block would cost more than it saves |
+| Section meshing (`SceneMesher.mesh`) | Reads block states for every block; only Java can, and a JNI call per block would cost more than it saves. It runs on Java worker threads |
 | Scene upload packing | Mostly map lookups and bulk copies, which the JVM already does well |
 | Acceleration structures (BVH) | Metal builds them on the GPU; there is no CPU BVH to port |
 | Acoustic voxel grid | 16-wide bulk copies; reading the blocks stays in Java |
