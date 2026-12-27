@@ -5,6 +5,7 @@ import com.pebbles_boon.metalrender.render.far.FarKeys;
 import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.world.level.block.BeaconBeamBlock;
 import net.minecraft.client.renderer.chunk.RenderRegionCache;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -153,7 +154,9 @@ final class SceneMesher {
             for (int i = 0; i < shape.size(); i++) System.arraycopy(shape.get(i), 0, corners, i * 12, 12);
             return new Look(name, glass, ice, leaves,
                     state.isSolidRender() || leaves || ice || (glass && !name.contains("pane")), light,
-                    Materials.color(name, state.getMapColor(level, pos).col, light),
+                    // stained panes have no map colour, and read as clear glass without their dye
+                    Materials.color(name, glass && block instanceof BeaconBeamBlock dyed
+                            ? dyed.getColor().getTextureDiffuseColor() : state.getMapColor(level, pos).col, light),
                     Materials.props(name, false, light), Materials.props(name, true, light), plant,
                     modelled && corners.length > 0 ? corners : null, faces.stream().mapToInt(Integer::intValue).toArray());
         }

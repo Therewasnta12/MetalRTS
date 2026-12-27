@@ -224,6 +224,23 @@ static bool clearPath(Scene s, float3 o, float3 d, float maxT) {
     return it.intersect(ray(o, d, 0.001, maxT), s.accel, SOLID).type == intersection_type::none;
 }
 
+// What is left of each colour after the glass between o and o + d * maxT. A pane or block shows the ray two faces,
+// each passing the square root of its colour, more of it lost on a slant. Clear glass is white and keeps it all.
+static float3 glassTint(Scene s, float hasGlass, float3 o, float3 d, float maxT) {
+    float3 kept = 1;
+    for (int i = 0; i < 4 && hasGlass > 0.5 && maxT > 0.002; i++) {  // shortcut: two panes deep; more if it shows
+        Hit h = trace(s, o, d, maxT, GLASS);
+        if (!h.hit) break;
+        kept *= pow(mix(float3(1), h.albedo, 0.9), 0.5 / max(abs(dot(d, h.n)), 0.35));
+        o += d * (h.t + 0.002);
+        maxT -= h.t + 0.002;
+    }
+    return kept;
+}
+
+// white stained glass is not quite white and counts as clear: else it would flip between the two with the angle
+static bool coloured(float3 kept) { return min3(kept.x, kept.y, kept.z) < 0.9; }
+
 // what rain and snow do to a surface that a ray found; it must see straight up
 static void weathered(constant Cine& k, float3 rel, thread Hit& h) {
     if ((k.surf.x <= 0 && k.surf.y <= 0) || h.lightmap >> 4 < 15 || h.water || h.emit > 0) return;
@@ -347,9 +364,16 @@ struct Bound {  // everything lighting needs, handed down as one
 
 static bool sunUp(constant Uniforms& u) { return u.sunColor.w > 0.5; }
 
-static float sunAt(Bound b, float3 p, float3 n) {
-    return sunUp(b.u) && dot(n, b.u.sunDir.xyz) > 0 && clearPath(b.s, p, b.u.sunDir.xyz, 256) ? 1 : 0;
+// Sunlight arriving at a point: a is its visibility. Stained glass turns it into coloured light in rgb instead, which
+// the face memory can hold and pass on.
+static float4 sunArriving(Bound b, float3 p, float3 n) {
+    float facing = dot(n, b.u.sunDir.xyz);
+    if (!sunUp(b.u) || facing <= 0 || !clearPath(b.s, p, b.u.sunDir.xyz, 256)) return 0;
+    float3 kept = glassTint(b.s, b.u.p8.w, p, b.u.sunDir.xyz, 256);
+    return coloured(kept) ? float4(b.u.sunColor.rgb * kept * facing, 0) : float4(0, 0, 0, 1);
 }
+
+static float sunAt(Bound b, float3 p, float3 n) { return sunArriving(b, p, n).a; }
 
 // Direct light from the list. Each sample picks one source in proportion to what it would give here (weighted
 // reservoir), then checks it with one shadow ray, so the cost stays the same for 1 source or 256.
@@ -384,8 +408,10 @@ static float3 lampLight(Bound b, float3 p, float3 n, bool flat_, int samples, th
         if (pick[k] < 0) continue;
         tried++;
         Lamp l = b.lamps[pick[k]];
-        // a random point of the flame, not its centre: shadows get a soft edge that widens with distance
-        float3 to = l.pos.xyz + (float3(rnd(seed), rnd(seed), rnd(seed)) - 0.5) * 0.15 - p;  // wider blurs the shape of small holes
+        // a random point of the source, not its centre: shadows get a soft edge that widens with distance. Mostly the
+        // flame, which keeps the shape of small holes; sometimes the whole block, for the spill around it
+        float wide = rnd(seed) < 0.3 ? 0.6 : 0.15;
+        float3 to = l.pos.xyz + (float3(rnd(seed), rnd(seed), rnd(seed)) - 0.5) * wide - p;
         float d = length(to);
         float3 dir = to / max(d, 1e-4);
         Hit h = trace(b.s, p, dir, d, SOLID);
@@ -399,7 +425,7 @@ static float3 lampLight(Bound b, float3 p, float3 n, bool flat_, int samples, th
         if (h.hit && !(h.emit > 0 && d - h.t < 4)) continue;  // a source cluster does not block itself (cells are 4 wide)
         // carried lights sit inside their carrier, so only blocks shadow them
         if (l.col.w < 0.5 && d > 0.8 && hitsEntity(b.entities, p, dir, d - 0.6)) continue;
-        sum += light[k] * (total / weight[k]);
+        sum += light[k] * (total / weight[k]) * glassTint(b.s, b.u.p8.w, p, dir, d);
         open++;
     }
     seen = tried ? float(open) / tried : 1;
@@ -418,18 +444,19 @@ static float3 leaving(Bound b, float3 p, Hit h, float4 arriving) {
 // face it lands on, so light keeps bouncing from frame to frame at the price of one bounce.
 static float4 gather(Bound b, float3 p, float3 n, thread uint& seed) {
     float seen;
-    float4 got = float4(lampLight(b, p, n, false, 1, seed, seen), sunAt(b, p, n));
+    float4 got = float4(lampLight(b, p, n, false, 1, seed, seen), 0) + sunArriving(b, p, n);
     if (b.u.p0.x > 1) {
         float3 rd = cosineDir(n, float2(rnd(seed), rnd(seed)));
         Hit h = trace(b.s, p, rd, 32, SOLID);
-        if (!h.hit) got.rgb += sky(b.u, b.cine, b.skyMap, rd);
+        float3 kept = glassTint(b.s, b.u.p8.w, p, rd, h.hit ? h.t : 32);
+        if (!h.hit) got.rgb += sky(b.u, b.cine, b.skyMap, rd) * kept;
         else {
             float3 q = p + rd * h.t;
             weathered(b.cine, q - b.u.camOff.xyz, h);
             int at = findCell(b.cells, cellKey(b.u, q, h), false);
             float4 there = at >= 0 && b.cells[at].count >= 4 ? float4(half4(b.cells[at].light))
-                                                             : float4(0, 0, 0, sunAt(b, q + h.n * 0.01, h.n));
-            got.rgb += leaving(b, q, h, there);
+                                                             : sunArriving(b, q + h.n * 0.01, h.n);
+            got.rgb += leaving(b, q, h, there) * kept;
         }
     }
     got.rgb *= min(1.0, 3 / max(max3(got.r, got.g, got.b), 1e-4));  // no fireflies, and the hue stays
@@ -991,13 +1018,14 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
         }
         ao += max(h.hit ? saturate(1 - h.t / u.p0.z) : 0.0, 1 - through);
         if (bounces == 0) continue;
+        float3 kept = glassTint(s, u.p8.w, o, rd, h.hit ? h.t : 32) * through;
         if (!h.hit) {
-            gi += sky(u, cine, skyMap, rd) * through;
+            gi += sky(u, cine, skyMap, rd) * kept;
             continue;
         }
         weathered(cine, o + rd * h.t - u.camOff.xyz, h);
         float3 hp = o + rd * h.t, got = leaving(b, hp, h, arrivingAt(b, hp, h, refresh, seed));
-        gi += got * through * min(1.0, 3 / max(max3(got.x, got.y, got.z), 1e-4));  // a tiny bright source must not leave fireflies
+        gi += got * kept * min(1.0, 3 / max(max3(got.x, got.y, got.z), 1e-4));  // a tiny bright source must not leave fireflies
     }
     gi /= samples;
     ao = 1 - ao / samples * u.p0.w;
@@ -1026,15 +1054,13 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
     }
 
     float3 lamp = 0;
-    if (sun > 0 && mode != 0 && sunUp(u) && !distant && u.p8.w > 0.5) {
+    bool stained = false;
+    if (sun > 0 && mode != 0 && sunUp(u) && !distant) {
         // behind stained glass the sun counts as a coloured lamp; clear glass has no colour and lets it pass
-        Hit pane = trace(s, o, u.sunDir.xyz, 256, GLASS);
-        if (pane.hit) {
-            float3 through = mix(float3(1), pane.albedo, 0.85);
-            if (min3(through.x, through.y, through.z) < 0.98) {
-                lamp = u.sunColor.rgb * through * sun * (foliage ? 0.7 : max(dot(n, u.sunDir.xyz), 0.0));
-                sun = 0;
-            }
+        float3 kept = glassTint(s, u.p8.w, o, u.sunDir.xyz, 256);
+        if ((stained = coloured(kept))) {
+            lamp = u.sunColor.rgb * kept * sun * (foliage ? 0.7 : max(dot(n, u.sunDir.xyz), 0.0));
+            sun = 0;
         }
     }
 
@@ -1056,6 +1082,18 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
             float block = luma(u.blockLight.rgb) * l.y;
             ao *= 1 - 0.7 * block / (block + luma(u.ambient.rgb + u.skyLight.rgb * l.x) + 0.04) * (1 - seen);
         }
+    }
+
+    // Light spilling around the edges of openings: one ray in a wide cone about the sun, for shaded faces the sky
+    // reaches. The sharp patch stays; this fades out around it, wider the further the opening is.
+    if (mode != 0 && sunUp(u) && !stained && !rest && !distant && !foliage && surf.hit && surf.emit <= 0 && sun < 1
+        && surf.lightmap >> 4 > 0 && dot(n, u.sunDir.xyz) > 0) {
+        float3 side, up;
+        sunBasis(u.sunDir.xyz, side, up);
+        float radius = 0.14 * sqrt(rnd(seed)), turn = rnd(seed) * 6.2831853;
+        float3 d = normalize(u.sunDir.xyz + (side * cos(turn) + up * sin(turn)) * radius);
+        if (dot(n, d) > 0 && clearPath(s, o, d, 256))
+            lamp += u.sunColor.rgb * glassTint(s, u.p8.w, o, d, 256) * (0.12 * (1 - sun) * dot(n, u.sunDir.xyz));
     }
 
     if (cine.bolt.w > 0 && !distant) {  // lightning: a tall thin lamp, checked with one shadow ray somewhere along it
@@ -1241,11 +1279,7 @@ kernel void sunKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration_
         else if (!at.foliage && dot(at.n, sd) <= 0) sun = 0;
         else sun = sunSeen(u, s, entities, at.foliage ? at.p + sd * 0.9 : base, base, at.surf.hit, at.foliage, farTerrain(u, at.p), true, seed);
         // behind stained glass the trace pass counts the sun as a coloured lamp instead
-        if (sun > 0 && !farTerrain(u, at.p) && u.p8.w > 0.5) {
-            Hit pane = trace(s, base, sd, 256, GLASS);
-            float3 through = mix(float3(1), pane.albedo, 0.85);
-            if (pane.hit && min3(through.x, through.y, through.z) < 0.98) sun = 0;
-        }
+        if (sun > 0 && !farTerrain(u, at.p) && coloured(glassTint(s, u.p8.w, base, sd, 256))) sun = 0;
     }
     out.write(float4(sun, 0, 0, 0), id);
 }
@@ -1697,6 +1731,7 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
                             texture2d<float, access::sample> sunFine [[texture(19)]],
                             texture2d<float, access::read> specFull [[texture(18)]],  // by MetalFX
                             const device uint* record [[buffer(13)]],
+                            instance_acceleration_structure accel [[buffer(1)]], const device Quad* quads [[buffer(3)]],
                             const device uint* tiles [[buffer(10)]], uint2 group [[threadgroup_position_in_grid]],
                             uint2 local [[thread_position_in_threadgroup]]) {
     uint2 id = tileAt(tiles, group.x) + local;
@@ -1833,6 +1868,14 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
     float4 pane = mirrors ? specGeom.read(paneAt) : float4(0, 0, 0, -1);
     bool glass = !lean && pane.w >= 0 && length_squared(pane.xyz) > 6.25;
     float3 c = src.rgb;
+    // Glass writes no depth, so the light gathered here is that of the surface behind it: filter it on its way to the
+    // eye. The game's own picture already has the glass blended in and is left alone.
+    float3 seeThrough = 1;
+    if (glass) {
+        seeThrough = glassTint({accel, quads}, u.p8.w, u.camOff.xyz, ray_, dist < 0 ? 256 : max(dist, pane.w + 0.2));
+        l.rgb *= seeThrough;
+        r.rgb *= seeThrough;
+    }
     bool air = u.p5.w < 0.5 && k.haze.w > 0.5;
     float cloudy = dist >= 0 && air ? cloudShade(k, cloudShadow, normalize(unproject(u, uv, 0.5)) * dist) : 1;
     // finer sun rays replace the stretched ones (water keeps the value of its own surface)
