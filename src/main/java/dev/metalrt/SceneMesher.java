@@ -56,6 +56,8 @@ final class SceneMesher {
     private static final int FAR_UPLOAD_EVERY = 60; // far tiles trickle in, and every upload resends the materials
     // one upload builds at most this many quads of geometry the native side has never seen: more is a frame spike
     private static final int NEW_QUADS = 150_000;
+    // while first meshing is far behind: the scene has to grow, but one build must not take all of it
+    private static final int BACKLOG_QUADS = 4 * NEW_QUADS;
     private static final int URGENT_CHUNKS = 2; // a change this close is seen: it goes up first
     // shortcut: every upload resends the materials (8 bytes a quad), so big scenes upload less often
 
@@ -85,7 +87,7 @@ final class SceneMesher {
     private static final int ROW = 44; // bytes per section in the table
     /** Block light sources of the uploaded scene, five floats each: world x, y, z, strength, rgb. */
     float[] lamps = new float[0];
-    private Map<Long, Integer> sent = new HashMap<>(); // shape versions the native side holds
+    private Map<Long, Mesh> sent = new HashMap<>(); // meshes whose shape the native side holds
     private final Map<Long, Mesh> meshes = new HashMap<>();
     private final ArrayDeque<int[]> queue = new ArrayDeque<>();
     private final List<int[]> waiting = new ArrayList<>(); // in range, but their chunk has not arrived
@@ -198,6 +200,7 @@ final class SceneMesher {
     private long centre = Long.MIN_VALUE;
     int originX, originY, originZ;
     boolean hasScene;
+    boolean drawn; // a frame was rendered since the last pass
     float reach; // blocks that are really covered
     private int uploaded;
     int sections; // in the last upload
@@ -231,7 +234,9 @@ final class SceneMesher {
             lamps = new float[0];
             Native.setScene(vertices, data, 0, table, 0);
         }
-        if (world == null) return;
+        // catch-up ticks after a long frame would mesh and upload again, stretching the stall
+        if (world == null || hasScene && !drawn) return;
+        drawn = false;
         ticks++;
         regions = new RenderRegionCache(); // copies are shared between neighbours, and only good for this tick
         int cx = player.getX() >> 4, cy = player.getY() >> 4, cz = player.getZ() >> 4;
@@ -655,61 +660,72 @@ final class SceneMesher {
         sorted.sort(Comparator.comparingInt(e -> sq(SectionPos.x(e.getKey()) - cx) + sq(SectionPos.z(e.getKey()) - cz)));
         // about 500 MB with the acceleration structures; from 16 chunks the player has asked for more, about 850 MB
         int limit = radius >= 16 ? 5_000_000 : 3_000_000;
-        // New sections wait their turn, nearest first. Ones already sent always go: their data must match their shape.
+        // New and reshaped sections wait their turn, nearest first; a reshaped one keeps its old mesh until then,
+        // since data must match the shape the native side holds. Changes close by never wait.
         // Only what fits under the limit waits: past it, asking for another upload would never end.
-        boolean paced = hasScene && unseen + flying.size() <= Math.max(512, meshes.size() / 4);
-        int added = 0, total = 0, used = 0;
+        int cap = !hasScene ? Integer.MAX_VALUE
+                : unseen + flying.size() <= Math.max(512, meshes.size() / 4) ? NEW_QUADS : BACKLOG_QUADS;
+        int added = 0, total = 0;
         float deferred = Float.MAX_VALUE; // blocks to the nearest section left for later: nothing is promised past it
-        for (var i = sorted.iterator(); i.hasNext(); ) {
-            var e = i.next();
-            int q = e.getValue().quads();
-            if (total + q > limit) break;
-            if (!sent.containsKey(e.getKey())) {
-                if (paced && added >= NEW_QUADS) {
-                    deferred = Math.min(deferred, (float) Math.hypot(SectionPos.x(e.getKey()) - cx, SectionPos.z(e.getKey()) - cz) * 16);
-                    i.remove();
+        List<Map.Entry<Long, Mesh>> chosen = new ArrayList<>(sorted.size());
+        long cut = 0; // the first section past the limit
+        boolean full = false;
+        for (var e : sorted) {
+            long key = e.getKey();
+            Mesh mesh = e.getValue(), old = sent.get(key);
+            int q = mesh.quads();
+            if (total + q > limit) {
+                full = true;
+                cut = key;
+                break;
+            }
+            if (changed(key, mesh)) {
+                if (added >= cap && !near(SectionPos.x(key), SectionPos.z(key), URGENT_CHUNKS)) {
                     dirty = true;
-                    continue;
-                }
-                added += q;
+                    if (old == null) {
+                        deferred = Math.min(deferred, (float) Math.hypot(SectionPos.x(key) - cx, SectionPos.z(key) - cz) * 16);
+                        continue;
+                    }
+                    if (total + old.quads() > limit) continue;
+                    mesh = old;
+                    q = old.quads();
+                } else added += q;
             }
             total += q;
-            used++;
+            chosen.add(Map.entry(key, mesh));
         }
+        int used = chosen.size();
         List<Map.Entry<Long, FarScene.Tile>> distant = new ArrayList<>(far.tiles.entrySet());
         distant.sort(Comparator.comparingDouble(e -> Math.hypot(FarKeys.originX(e.getKey()) - (cx << 4), FarKeys.originZ(e.getKey()) - (cz << 4))));
-        int farQuads = 0, farUsed = 0;
-        for (var i = distant.iterator(); i.hasNext(); ) {
-            var e = i.next();
+        int farQuads = 0;
+        List<Map.Entry<Long, FarScene.Tile>> tiles = new ArrayList<>(distant.size());
+        for (var e : distant) {
             int q = e.getValue().mesh().quads();
             if (total + farQuads + q > limit) break;
             if (!sent.containsKey(e.getKey())) {
-                if (paced && added >= NEW_QUADS) {
-                    i.remove();
+                if (added >= cap) {
                     dirty = true;
                     continue;
                 }
                 added += q;
             }
             farQuads += q;
-            farUsed++;
+            tiles.add(e);
         }
+        int farUsed = tiles.size();
         uploaded = total + farQuads;
         reach = radius * 16f;
-        if (used < sorted.size()) {
-            long k = sorted.get(used).getKey();
-            reach = (float) Math.hypot(SectionPos.x(k) - cx, SectionPos.z(k) - cz) * 16;
-        }
+        if (full) reach = (float) Math.hypot(SectionPos.x(cut) - cx, SectionPos.z(cut) - cz) * 16;
         if (farUsed > 0) reach = Math.max(reach, farBlocks());
         reach = Math.min(reach, deferred);
         // corners are nearly all of the data and rarely change: send them only for sections that did
         int fresh = 0;
-        for (var e : sorted.subList(0, used)) if (changed(e.getKey(), e.getValue())) fresh += e.getValue().quads();
-        for (var e : distant.subList(0, farUsed)) if (changed(e.getKey(), e.getValue().mesh())) fresh += e.getValue().mesh().quads();
+        for (var e : chosen) if (changed(e.getKey(), e.getValue())) fresh += e.getValue().quads();
+        for (var e : tiles) if (changed(e.getKey(), e.getValue().mesh())) fresh += e.getValue().mesh().quads();
         if (vertices.capacity() < fresh * 48) vertices = direct(fresh * 60);
         if (data.capacity() < uploaded * 8) data = direct(uploaded * 10);
         if (table.capacity() < (used + farUsed) * ROW) table = direct((used + farUsed) * ROW * 5 / 4);
-        Map<Long, Integer> next = new HashMap<>();
+        Map<Long, Mesh> next = new HashMap<>();
         vertices.clear(); // position 0 and full limit, so the int views cover the whole buffer
         data.clear();
         table.clear();
@@ -718,9 +734,9 @@ final class SceneMesher {
         originY = cy << 4;
         originZ = cz << 4;
         int lampFloats = 0, lamp = 0;
-        for (var e : sorted.subList(0, used)) lampFloats += e.getValue().lamps().length;
+        for (var e : chosen) lampFloats += e.getValue().lamps().length;
         lamps = new float[lampFloats];
-        for (var e : sorted.subList(0, used)) {
+        for (var e : chosen) {
             float[] l = e.getValue().lamps();
             for (int i = 0; i < l.length; i += 5)
             {
@@ -730,17 +746,17 @@ final class SceneMesher {
                 lamps[lamp++] = l[i + 3];
                 lamps[lamp++] = l[i + 4];
             }
-            next.put(e.getKey(), e.getValue().version());
+            next.put(e.getKey(), e.getValue());
             float ox = (SectionPos.x(e.getKey()) - cx) << 4;
             float oy = (SectionPos.y(e.getKey()) - cy) << 4;
             float oz = (SectionPos.z(e.getKey()) - cz) << 4;
             first = put(e.getKey(), e.getValue(), first, ox, oy, oz);
             sections++;
         }
-        for (var e : distant.subList(0, farUsed)) {
+        for (var e : tiles) {
             Mesh mesh = e.getValue().mesh();
             if (mesh.quads() == 0) continue;
-            next.put(e.getKey(), mesh.version());
+            next.put(e.getKey(), mesh);
             first = put(e.getKey(), mesh, first, FarKeys.originX(e.getKey()) - originX, level.getMinY() - originY,
                     FarKeys.originZ(e.getKey()) - originZ);
             sections++;
@@ -752,8 +768,8 @@ final class SceneMesher {
     }
 
     private boolean changed(long key, Mesh mesh) {
-        Integer version = sent.get(key);
-        return version == null || version != mesh.version();
+        Mesh old = sent.get(key);
+        return old == null || old.version() != mesh.version();
     }
 
     private int put(long key, Mesh mesh, int first, float ox, float oy, float oz) {

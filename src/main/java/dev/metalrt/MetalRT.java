@@ -483,6 +483,7 @@ public class MetalRT implements ClientModInitializer, ShaderHost {
         long context = (long) call(encoder, "ctx");
 
         long start = System.nanoTime();
+        mesher.drawn = true;
         if (lastFrame != 0) Native.timed("frame.interval", lastFrame);
         lastFrame = start;
         cine.fill(false);
