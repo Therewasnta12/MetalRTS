@@ -84,7 +84,8 @@ With the first cap of 64, meshing outran `main` and put more sections into each 
 | Moving, p95 | 147 | 232 |
 | Block edits, p95 | 21 | 91 |
 
-The cap of 32 is the response. **Whether it brings these back to `main`'s level has not been checked.**
+The cap of 32 is the response. One later run with the cap of 32 (uncontrolled load) had fill and static build counts around `main`'s level, though one
+fill pass still peaked higher (450 against 364). Moving and block edits were not measured.
 
 ## Benchmarks still to run
 
