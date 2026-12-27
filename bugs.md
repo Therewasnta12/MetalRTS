@@ -15,8 +15,6 @@
 - effects changing takea a long time on low and med preset quailty
 - light that is covered with a block entity or a block that can be seen though isnt passing light though
 - lighting effects on blocks takes a long time to update
-- Grass doesnt have a shadow
-- Colour beanth the block and be seen when the play moves around and it also jiggles
 - Shading on stairs loves to break
 - lighting effects on blocks takes a long time to update
 
@@ -29,7 +27,8 @@
 - at high y levels the RT breaks and flashs
 - water texutre for flowing water down hill needs a rework (just need to round it a bit)
 - Lighting effects arent going through Holes in fences, trapdoors, door, etc, it has no shadow and no light coming though the hole( Light does go though but the colour and the shape of the holes arent getting applied)
-
+- Colour beanth the block and be seen when the play moves around and it also jiggles (rarely can be seen
+- 
 
 # fixed
 
@@ -38,3 +37,5 @@
 - Water caustics show even when the water aint that deep
 - Leaves ar every broken and makes the logs benath the leaves look terriable
 - when MetalRTS isnt being used make it say "MetalRTS is reciving some coffee", "MetalRTS is begging pebbles to fix Metalrender", "MetalRTS is chilling", "MetalRTS got struck by lighting", "metalRTS died to a kernal panic", etc 
+- Grass doesnt have a shadow
+- 
