@@ -238,7 +238,8 @@ static float3 glassTint(Scene s, float hasGlass, float3 o, float3 d, float maxT)
     return kept;
 }
 
-static bool coloured(float3 kept) { return min3(kept.x, kept.y, kept.z) < 0.98; }
+// white stained glass is not quite white and counts as clear: else it would flip between the two with the angle
+static bool coloured(float3 kept) { return min3(kept.x, kept.y, kept.z) < 0.9; }
 
 // what rain and snow do to a surface that a ray found; it must see straight up
 static void weathered(constant Cine& k, float3 rel, thread Hit& h) {
@@ -2124,8 +2125,6 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
         c *= 1 - far * strength * (1 - cloudy * u.sunColor.rgb / max(luma(u.sunColor.rgb), 1e-3));
     }
     if (!lean && glass) {
-        // a little of the lamp light stays in coloured glass and shows its colour; judged by what lands behind it
-        c += seeThrough * (luma(r.rgb) / max(luma(seeThrough), 0.05) * (1 - min3(seeThrough.x, seeThrough.y, seeThrough.z)) * 0.25) * saturate(1 - c);
         float nv = saturate(dot(normalize(pane.xyz), -ray_));
         float3 E = min(envBRDF(float3(0.04), 0.02, nv) * u.p2.y, 1.0);
         c = toDisplay(toLinear(c) * (1 - E) + spec.read(paneAt).rgb * E);
