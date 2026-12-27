@@ -35,7 +35,7 @@ final class FarScene {
     }
 
     /** Meshes new or changed live tiles for at most a few ms; true when the geometry changed. */
-    boolean update(ClientLevel level, int cx, int cy, int cz, int nearRadius, int farBlocks, int[] versions) {
+    boolean update(ClientLevel level, int cx, int cz, int nearRadius, int farBlocks, int[] versions) {
         LongOpenHashSet live;
         FarStore store;
         try {
@@ -61,19 +61,19 @@ final class FarScene {
             // tiles touching the block-exact area are cut again when the player changes chunk
             int reach = (nearRadius + 1) * 16;
             int near = dx <= reach && dz <= reach
-                    ? signature(level, x, z, size, cx, cy, cz, nearRadius) : NONE;
+                    ? signature(level, x, z, size, cx, cz, nearRadius) : NONE;
             Tile old = tiles.get(key);
             if (old != null && old.dataVersion() == data.version && old.near() == near) continue;
-            tiles.put(key, new Tile(data.version, near, mesh(level, data, cx, cy, cz, nearRadius, ++versions[0])));
+            tiles.put(key, new Tile(data.version, near, mesh(level, data, cx, cz, nearRadius, ++versions[0])));
             changed = true;
             if (System.nanoTime() > end) break;
         }
         return changed;
     }
 
-    /** Changes only when the player changes section or a near chunk under this tile loads or unloads. */
-    private static int signature(ClientLevel level, int x, int z, int size, int cx, int cy, int cz, int r) {
-        int h = java.util.Objects.hash(cx, cy, cz);
+    /** Changes only when the player changes chunk or a near chunk under this tile loads or unloads. */
+    private static int signature(ClientLevel level, int x, int z, int size, int cx, int cz, int r) {
+        int h = java.util.Objects.hash(cx, cz);
         for (int i = Math.max(x >> 4, cx - r); i <= Math.min((x + size - 1) >> 4, cx + r); i++)
             for (int k = Math.max(z >> 4, cz - r); k <= Math.min((z + size - 1) >> 4, cz + r); k++)
                 h = h * 31 + (level.getChunkSource().hasChunk(i, k) ? 1 : 0);
@@ -86,7 +86,7 @@ final class FarScene {
         return f.get(FarTerrainManager.get());
     }
 
-    private static SceneMesher.Mesh mesh(ClientLevel level, FarTileData data, int cx, int cy, int cz, int nearRadius, int version) {
+    private static SceneMesher.Mesh mesh(ClientLevel level, FarTileData data, int cx, int cz, int nearRadius, int version) {
         int lod = FarKeys.level(data.key), width = 1 << lod, unit = FarKeys.vunit(lod);
         int ox = FarKeys.originX(data.key), oz = FarKeys.originZ(data.key);
         float[] top = new float[N * N];
@@ -110,8 +110,9 @@ final class FarScene {
                 int i = z * N + x;
                 if (top[i] == NONE) continue;
                 // columns the block-exact scene already covers
-                int sx = ox + x * width >> 4, sz = oz + z * width >> 4, sy = level.getMinY() + (int) top[i] - 1 >> 4;
-                if (Math.abs(sx - cx) <= nearRadius && Math.abs(sz - cz) <= nearRadius && Math.abs(sy - cy) <= nearRadius
+                // at any height: the near scene keeps whole columns, so a height test here would double the ground
+                int sx = ox + x * width >> 4, sz = oz + z * width >> 4;
+                if (Math.abs(sx - cx) <= nearRadius && Math.abs(sz - cz) <= nearRadius
                         && level.getChunkSource().hasChunk(sx, sz)) continue;
                 boolean water = state[i] == FarStateIds.WATER;
                 BlockState block = FarStateIds.state(state[i]);
