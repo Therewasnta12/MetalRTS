@@ -96,7 +96,8 @@ final class SceneMesher {
     private Map<BlockState, Look> looks = new ConcurrentHashMap<>();
     // Meshing runs on its own small pool, on vanilla's copy of the section and its neighbours. 0: on the client thread.
     private static final int THREADS = Integer.getInteger("metalrt.meshThreads", 2);
-    private static final int IN_FLIGHT = THREADS <= 0 ? Integer.MAX_VALUE : THREADS * 32; // handed over, not yet applied
+    private static final int IN_FLIGHT = THREADS <= 0 ? Integer.MAX_VALUE : 32; // handed over, not yet applied
+    // about the pace the render thread managed alone: any faster and each upload builds more structures at once
     private static final Executor WORKERS = THREADS <= 0 ? Runnable::run : Executors.newFixedThreadPool(THREADS, task -> {
         Thread t = new Thread(task, "MetalRT mesher");
         t.setDaemon(true);
@@ -265,7 +266,9 @@ final class SceneMesher {
             }
         }
         for (long end = System.nanoTime() + CHANGED_NANOS; !stale.isEmpty() && System.nanoTime() < end; ) {
-            long k = stale.removeFirstLong();
+            long k = stale.firstLong(); // changes close by are at the head, and never wait
+            if (flying.size() >= IN_FLIGHT && !near(SectionPos.x(k), SectionPos.z(k), URGENT_CHUNKS)) break;
+            stale.removeFirstLong();
             if (meshes.containsKey(k) || flying.containsKey(k)) // a change close by is seen: no tick of delay for it
                 scan(SectionPos.x(k), SectionPos.y(k), SectionPos.z(k), near(SectionPos.x(k), SectionPos.z(k), URGENT_CHUNKS));
         }
@@ -302,6 +305,7 @@ final class SceneMesher {
             upload(cx, cy, cz);
             Native.timed("cpu.mesher.upload", start);
         }
+        regions = null; // its copies hold on to chunks, and after leaving a world no later tick would replace it
     }
 
     /** Only loaded chunks can be meshed, so the render distance bounds the setting. */
@@ -397,8 +401,11 @@ final class SceneMesher {
     }
 
     private void store(long key, Built built, boolean real) {
-        if (built.bare()) bare.add(key);
-        else if (real) bare.remove(key);
+        if (built.bare()) {
+            bare.add(key);
+            // made before the player came close: the pass over bare sections may have run already
+            if (real && near(SectionPos.x(key), SectionPos.z(key), PLANT_CHUNKS)) stale.add(key);
+        } else if (real) bare.remove(key);
         Mesh mesh = built.mesh(), old = meshes.get(key);
         if (old != null && old.sameShape(mesh)) {
             if (Arrays.equals(old.data(), mesh.data()) && Arrays.equals(old.lamps(), mesh.lamps())) return;
