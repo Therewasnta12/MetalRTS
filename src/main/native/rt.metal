@@ -484,10 +484,11 @@ kernel void resolveKernel(constant Uniforms& u [[buffer(0)]], device Cell* cells
 // Value noise that repeats every 512 blocks, so the wrapped world position never seams. cells = lattice cells per 512.
 static float vnoise(float2 p, int2 cells, float2 drift) {
     float2 q = p * float2(cells) / 512 + drift, f = fract(q);
-    int2 i = int2(floor(q));
+    int2 i = (int2(floor(q)) % cells + cells) % cells;
     float n[4];
     for (int k = 0; k < 4; k++) {
-        int2 c = ((i + int2(k & 1, k >> 1)) % cells + cells) % cells;
+        int2 c = i + int2(k & 1, k >> 1);
+        c = select(c, c - cells, c >= cells);
         uint h = uint(c.x) * 374761393u + uint(c.y) * 668265263u + uint(cells.x) * 2246822519u;
         h = (h ^ (h >> 13)) * 1274126177u;
         n[k] = float((h ^ (h >> 16)) & 0xffffu) / 65535;
@@ -707,11 +708,12 @@ kernel void waveKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration
 static float caustic(float2 p, float t) {
     p += (vnoise(p, int2(211, 197), float2(t * 0.3, -t * 0.2)) - 0.5) * 0.9;
     float2 q = p * (640.0 / 512), f = fract(q);
-    int2 i = int2(floor(q));
+    int2 i = (int2(floor(q)) % 640 + 640) % 640;
     float f1 = 8, f2 = 8;  // squared distances to the two nearest cell centres
     for (int y = -1; y <= 1; y++)
         for (int x = -1; x <= 1; x++) {
-            int2 c = ((i + int2(x, y)) % 640 + 640) % 640;
+            int2 c = i + int2(x, y);
+            c = select(select(c, c - 640, c >= 640), c + 640, c < 0);
             uint h = uint(c.x) * 374761393u + uint(c.y) * 668265263u;
             h = (h ^ (h >> 13)) * 1274126177u;
             float2 r = float2(h >> 16, h & 0xffffu) / 65535;
@@ -809,20 +811,9 @@ static Surface surfaceAt(constant Uniforms& u, Scene s, constant Cine& k, textur
     float2 cuv = (float2(c) + 0.5) * px;
     float3 rel = unproject(u, cuv, d);
 
-    // normal from the closer neighbour on each axis, so edges stay sharp
-    float3 a = unproject(u, cuv + float2(px.x, 0), depthTex.read(uint2(min(c.x + 1, int(dsize.x) - 1), c.y))) - rel;
-    float3 b = rel - unproject(u, cuv - float2(px.x, 0), depthTex.read(uint2(max(c.x - 1, 0), c.y)));
-    float3 e = unproject(u, cuv + float2(0, px.y), depthTex.read(uint2(c.x, min(c.y + 1, int(dsize.y) - 1)))) - rel;
-    float3 f = rel - unproject(u, cuv - float2(0, px.y), depthTex.read(uint2(c.x, max(c.y - 1, 0))));
-    float3 dx = length_squared(a) < length_squared(b) ? a : b;
-    float3 dy = length_squared(e) < length_squared(f) ? e : f;
-    float3 n = cross(dx, dy);
     float dist = length(rel);
     float3 v = rel / dist;
-    // flat depth neighbours give a zero cross product; a NaN here gets smeared into black streaks by the filters
-    n = length_squared(n) > 1e-20 ? normalize(n) : -v;
-    if (dot(n, v) > 0) n = -n;
-
+    float3 n;  // set by the face the ray finds; guessed from depth only where it finds none
     float3 p = rel + u.camOff.xyz;
     float eps = 0.01 + dist * 0.0005;
     // Snap to the exact block face with a ray from the eye: normals guessed from depth are wrong on outlines,
@@ -845,6 +836,17 @@ static Surface surfaceAt(constant Uniforms& u, Scene s, constant Cine& k, textur
         p = u.camOff.xyz + v * surf.t;
         n = dot(surf.n, v) > 0 ? -surf.n : surf.n;
     } else {  // not in the traced scene at that depth (entities, cut-out leaves)
+        // normal from the closer neighbour on each axis, so edges stay sharp
+        float3 a = unproject(u, cuv + float2(px.x, 0), depthTex.read(uint2(min(c.x + 1, int(dsize.x) - 1), c.y))) - rel;
+        float3 b = rel - unproject(u, cuv - float2(px.x, 0), depthTex.read(uint2(max(c.x - 1, 0), c.y)));
+        float3 e = unproject(u, cuv + float2(0, px.y), depthTex.read(uint2(c.x, min(c.y + 1, int(dsize.y) - 1)))) - rel;
+        float3 f = rel - unproject(u, cuv - float2(0, px.y), depthTex.read(uint2(c.x, max(c.y - 1, 0))));
+        float3 dx = length_squared(a) < length_squared(b) ? a : b;
+        float3 dy = length_squared(e) < length_squared(f) ? e : f;
+        n = cross(dx, dy);
+        // flat depth neighbours give a zero cross product; a NaN here gets smeared into black streaks by the filters
+        n = length_squared(n) > 1e-20 ? normalize(n) : -v;
+        if (dot(n, v) > 0) n = -n;
         surf = trace(s, p + n * (eps + 0.05), -n, eps + 0.2, SOLID | WATER);
         if (surf.hit && dot(surf.n, n) > 0.4) {
             p += n * (eps + 0.05 - surf.t);
