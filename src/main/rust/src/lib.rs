@@ -140,4 +140,20 @@ mod tests {
             assert_eq!((positions[to * 12], data[to * 2]), (from, from));
         }
     }
+
+    #[test]
+    fn tied_lamps_keep_input_order() {
+        // odd lamps tie nearby, even ones are farther; enough that unstable sorts really reorder ties
+        let lamps: Vec<f32> = (0..64)
+            .flat_map(|i| {
+                let at = if i % 2 == 1 { 1.0 } else { 9.0 };
+                [at, at, at, 0.5, i as f32] // packed rgb is the input index, all in blue
+            })
+            .collect();
+        let mut out = [0.0f32; 3 * 8];
+        let reach = nearest(&lamps, &[0.0; 3], &[0; 3], &mut out, &mut Vec::new());
+        let kept: Vec<f32> = out.chunks_exact(8).map(|l| l[6]).collect();
+        assert_eq!(kept, [1, 3, 5].map(|i| i as f32 / 255.0 * 0.5));
+        assert_eq!(reach, 3f64.sqrt() as f32);
+    }
 }
