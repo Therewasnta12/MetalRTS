@@ -309,8 +309,10 @@ final class Config {
         if (key.equals("distance") && VALUES.get("distanceSync") != 0)
             return net.minecraft.client.Minecraft.getInstance().options.getEffectiveRenderDistance();
         int own = VALUES.get(key);
-        if (key.equals("preset") || VALUES.get("preset") == 0) return own;
-        return EDITS.getOrDefault(key, PRESETS.get(VALUES.get("preset")).getOrDefault(key, own));
+        if (key.equals("preset")) return own;
+        int v = VALUES.get("preset") == 0 ? own : EDITS.getOrDefault(key, PRESETS.get(VALUES.get("preset")).getOrDefault(key, own));
+        // a stored or preset distance past the render distance is never used, so don't report it
+        return key.equals("distance") ? Math.min(v, net.minecraft.client.Minecraft.getInstance().options.getEffectiveRenderDistance()) : v;
     }
 
     /** The value to render with: the chosen one, or less while automatic quality is easing the load. */

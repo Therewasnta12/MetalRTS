@@ -740,7 +740,8 @@ kernel void shadowMapKernel(constant Uniforms& u [[buffer(0)]], instance_acceler
     sunBasis(u.sunDir.xyz, x, y);
     float2 q = ((float2(id) + 0.5) / float2(map.get_width(), map.get_height()) * 2 - 1) * u.p6.w;
     float3 o = u.camOff.xyz + x * q.x + y * q.y + u.sunDir.xyz * 256;
-    map.write(float4(trace(s, o, -u.sunDir.xyz, 512, SOLID).t), id);
+    Hit h = trace(s, o, -u.sunDir.xyz, 2048, SOLID);
+    map.write(float4(h.hit ? h.t : 1e9), id);  // nothing there shadows nothing
 }
 
 static float shadowFromMap(constant Uniforms& u, texture2d<float, access::read> map, float3 rel, float ndl) {
@@ -793,6 +794,9 @@ struct Surface {
 };
 
 // true for sky, and past the distance where the composite has faded every effect out
+// Far terrain: sun shadows only, bounce rays would not be seen. By ground distance: from high up, everything is far.
+static bool farTerrain(constant Uniforms& u, float3 p) { return length(p.xz - u.camOff.xz) > 256; }
+
 static bool skipPixel(constant Uniforms& u, Scene s, float2 uv, float d) {
     if (isSky(d)) return true;
     // ground distance: height alone must not switch the effects off
@@ -939,7 +943,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
     float3 p = at.p, n = at.n, v = at.v, albedo = at.albedo;
     float dist = at.dist, eps = at.eps, rough = at.rough, metal = at.metal;
     bool foliage = at.foliage;
-    bool distant = dist > 256;  // far terrain: sun shadows only, bounce rays would not be seen
+    bool distant = farTerrain(u, p);
     float3 o = p + n * eps;
 
     // pixel and frame are hashed, so neighbours and successive frames draw unrelated numbers
@@ -1221,9 +1225,9 @@ kernel void sunKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration_
         uint seed = 0;
         if (at.surf.hit && at.surf.emit > 0) sun = 1;
         else if (!at.foliage && dot(at.n, sd) <= 0) sun = 0;
-        else sun = sunSeen(u, s, entities, at.foliage ? at.p + sd * 0.9 : base, base, at.surf.hit, at.foliage, at.dist > 256, true, seed);
+        else sun = sunSeen(u, s, entities, at.foliage ? at.p + sd * 0.9 : base, base, at.surf.hit, at.foliage, farTerrain(u, at.p), true, seed);
         // behind stained glass the trace pass counts the sun as a coloured lamp instead
-        if (sun > 0 && at.dist <= 256 && u.p8.w > 0.5) {
+        if (sun > 0 && !farTerrain(u, at.p) && u.p8.w > 0.5) {
             Hit pane = trace(s, base, sd, 256, GLASS);
             float3 through = mix(float3(1), pane.albedo, 0.85);
             if (pane.hit && min3(through.x, through.y, through.z) < 0.98) sun = 0;
