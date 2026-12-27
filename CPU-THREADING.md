@@ -5,8 +5,11 @@ Base: `origin/main` at `18e9ded`. Target: M2 (4 performance + 4 efficiency cores
 **No valid benchmark was run.** Benchmarks were skipped on request, with another GPU/CPU load (Roblox) running.
 No speedup is claimed. Profiled test runs exist but were taken under that load; see "Build spikes" below.
 
-**The last code change is untested** (in-flight cap lowered from 64 to 32, changed sections under the same cap,
-bare sections requeued, region cache released each tick). The checks under "Verification" ran before it.
+**The last code change is only partly checked** (in-flight cap lowered from 64 to 32, changed sections under the same
+cap, bare sections requeued, region cache released each tick). It builds, and the flat-world comparison ran on it: 10
+of 10,104 sections matched neither baseline run, 9 of them sections where the two baselines also disagree and 1 with
+identical geometry but different colour or light data. The `meshThreads=0` run, the game tests and the build-count
+measurement were not repeated.
 
 ## What changed
 
