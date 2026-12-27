@@ -195,17 +195,21 @@ final class SceneMesher {
         int cx = player.getX() >> 4, cy = player.getY() >> 4, cz = player.getZ() >> 4;
         long here = SectionPos.asLong(cx, cy, cz);
         if (here != centre) {
+            // height alone changes nothing that is uploaded: don't resend the scene for every section fallen through
+            boolean moved = centre == Long.MIN_VALUE || SectionPos.x(centre) != cx || SectionPos.z(centre) != cz;
             centre = here;
             queue.clear();
             waiting.clear();
             // whole columns stay: dropping by height emptied the scene for anyone flying
-            meshes.keySet().removeIf(k -> Math.abs(SectionPos.x(k) - cx) > radius || Math.abs(SectionPos.z(k) - cz) > radius);
+            // an unloaded chunk goes too: far terrain stands in for it, and both at once would be doubled
+            boolean removed = meshes.keySet().removeIf(k -> Math.abs(SectionPos.x(k) - cx) > radius
+                    || Math.abs(SectionPos.z(k) - cz) > radius || !world.getChunkSource().hasChunk(SectionPos.x(k), SectionPos.z(k)));
             bare.retainAll(meshes.keySet());
             // ahead of everything else waiting, nearest first: these are the grass at the player's feet
             bare.stream().filter(k -> near(SectionPos.x(k), SectionPos.z(k), PLANT_CHUNKS))
                     .sorted(Comparator.comparingInt((Long k) -> -(sq(SectionPos.x(k) - cx) + sq(SectionPos.y(k) - cy) + sq(SectionPos.z(k) - cz))))
                     .forEach(k -> stale.addAndMoveToFirst(k));
-            dirty = true;
+            dirty |= moved || removed;
         }
         if (queue.isEmpty()) {
             waiting.clear();
@@ -231,12 +235,13 @@ final class SceneMesher {
             unseen--;
             if (!world.getChunkSource().hasChunk(s[0], s[2])) {
                 waiting.add(s);
+                if (meshes.remove(SectionPos.asLong(s[0], s[1], s[2])) != null) dirty = true;
                 continue;
             }
             if (scan(s[0], s[1], s[2])) meshed++;
         }
         if (farBlocks() > 0) {
-            if (far.update(world, cx, cy, cz, radius, farBlocks(), versions)) farDirty = true;
+            if (far.update(world, cx, cz, radius, farBlocks(), versions)) farDirty = true;
         } else if (!far.tiles.isEmpty()) {
             far.tiles.clear();
             dirty = true;
@@ -272,6 +277,7 @@ final class SceneMesher {
 
     private void refill(int cx, int cy, int cz) {
         List<int[]> seen = new ArrayList<>();
+        cy = Math.clamp(cy, level.getMinSectionY(), level.getMaxSectionY()); // high above the world, still cover the ground
         for (long o : offsets) {
             int sx = cx + SectionPos.x(o), sy = cy + SectionPos.y(o), sz = cz + SectionPos.z(o);
             if (sy < level.getMinSectionY() || sy > level.getMaxSectionY()) continue;
