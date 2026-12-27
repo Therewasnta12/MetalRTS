@@ -56,8 +56,6 @@ final class SceneMesher {
     private static final int FAR_UPLOAD_EVERY = 60; // far tiles trickle in, and every upload resends the materials
     // one upload builds at most this many quads of geometry the native side has never seen: more is a frame spike
     private static final int NEW_QUADS = 150_000;
-    // while first meshing is far behind: the scene has to grow, but one build must not take all of it
-    private static final int BACKLOG_QUADS = 4 * NEW_QUADS;
     private static final int URGENT_CHUNKS = 2; // a change this close is seen: it goes up first
     // shortcut: every upload resends the materials (8 bytes a quad), so big scenes upload less often
 
@@ -663,8 +661,8 @@ final class SceneMesher {
         // New and reshaped sections wait their turn, nearest first; a reshaped one keeps its old mesh until then,
         // since data must match the shape the native side holds. Changes close by never wait.
         // Only what fits under the limit waits: past it, asking for another upload would never end.
-        int cap = !hasScene ? Integer.MAX_VALUE
-                : unseen + flying.size() <= Math.max(512, meshes.size() / 4) ? NEW_QUADS : BACKLOG_QUADS;
+        // shortcut: one capped build still lands in a single frame; spreading it needs native-side staging
+        int cap = hasScene ? NEW_QUADS : Integer.MAX_VALUE;
         int added = 0, total = 0;
         float deferred = Float.MAX_VALUE; // blocks to the nearest section left for later: nothing is promised past it
         List<Map.Entry<Long, Mesh>> chosen = new ArrayList<>(sorted.size());
@@ -682,11 +680,10 @@ final class SceneMesher {
             if (changed(key, mesh)) {
                 if (added >= cap && !near(SectionPos.x(key), SectionPos.z(key), URGENT_CHUNKS)) {
                     dirty = true;
-                    if (old == null) {
+                    if (old == null || total + old.quads() > limit) { // nothing to show meanwhile
                         deferred = Math.min(deferred, (float) Math.hypot(SectionPos.x(key) - cx, SectionPos.z(key) - cz) * 16);
                         continue;
                     }
-                    if (total + old.quads() > limit) continue;
                     mesh = old;
                     q = old.quads();
                 } else added += q;
