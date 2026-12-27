@@ -14,6 +14,18 @@ batched CPU work on buffers Java owns; Metal renders. One JNI call per mesh or p
 `./gradlew checkRust` compares both with the original Java, kept in `src/check`, bit for bit on random input.
 No speedup has been measured.
 
+## Performance choices
+
+Unmeasured: these remove work by construction, but nothing has been timed.
+
+- Light selection orders only the lights that fit (at most 256, plus the first left out), and reuses its scratch
+  buffer between frames.
+- The mesh split is one counting pass and one copy pass, straight into Java's arrays, with no Rust allocation.
+- No Rust threads. Both jobs are small and run on game threads; more threads on an M2 would compete with Minecraft
+  for the four fast cores and share memory bandwidth with the GPU.
+- Scene updates are partly incremental: only changed sections send vertices again, but material data (8 bytes a
+  quad) is still resent in full on every upload. That is unchanged here.
+
 ## Not migrated
 
 | Component | Why |
