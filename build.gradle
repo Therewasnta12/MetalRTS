@@ -38,15 +38,30 @@ def shaderCheck = { String task, String name, String... with ->
 shaderCheck('checkShaders', 'cinematic', 'rt')  // cinematic.metal is appended to rt.metal
 shaderCheck('checkAcousticShader', 'acoustics')
 
+def rustLib = nativeDir.map { it.file('rust/aarch64-apple-darwin/release/libmetalrt_core.a') }
+
+tasks.register('compileRust', Exec) {
+    inputs.files 'src/main/rust/Cargo.toml', 'src/main/rust/Cargo.lock'
+    inputs.dir 'src/main/rust/src'
+    outputs.file rustLib
+    // IDE-launched Gradle often lacks the shell PATH, so look where rustup installs cargo first
+    def cargo = new File(System.getenv('CARGO_HOME') ?: "${System.getProperty('user.home')}/.cargo", 'bin/cargo')
+    environment 'MACOSX_DEPLOYMENT_TARGET', '26.0'
+    commandLine cargo.canExecute() ? cargo.path : 'cargo', 'build', '--release', '--locked',
+            '--manifest-path', 'src/main/rust/Cargo.toml', '--target', 'aarch64-apple-darwin',
+            '--target-dir', nativeDir.get().dir('rust').asFile.path
+}
+
 tasks.register('compileNative', Exec) {
     inputs.files 'src/main/native/metalrt.mm', 'src/main/native/acoustics.mm'
+    inputs.files(tasks.named('compileRust'))  // relink when the Rust library changes
     outputs.file nativeDir.map { it.file('jar/libmetalrt.dylib') }
     def jdk = javaToolchains.compilerFor(java.toolchain).get().metadata.installationPath.asFile.path
     doFirst { nativeDir.get().dir('jar').asFile.mkdirs() }
     commandLine 'xcrun', '--sdk', 'macosx', 'clang++', '-arch', 'arm64', '-mmacosx-version-min=26.0', '-std=c++17',
             '-fobjc-arc', '-O2', '-Wall', '-dynamiclib', "-I$jdk/include", "-I$jdk/include/darwin",
             '-framework', 'Metal', '-framework', 'MetalFX', '-framework', 'Foundation', '-framework', 'IOKit', 'src/main/native/metalrt.mm',
-            'src/main/native/acoustics.mm',
+            'src/main/native/acoustics.mm', rustLib.get().asFile.path,
             '-o', nativeDir.get().file('jar/libmetalrt.dylib').asFile.path
 }
 

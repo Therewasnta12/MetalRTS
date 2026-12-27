@@ -15,6 +15,12 @@ final class Native {
 
     static native void setLights(ByteBuffer lights, int count);
 
+    /**
+     * Splits {@code quads} interleaved quads into positions and data, sorted solid, glass, water (src/main/rust).
+     * Returns the solid count in the high 32 bits and the glass count in the low 32.
+     */
+    static native long splitQuads(int[] interleaved, int quads, int[] positions, int[] data);
+
     /** Fluid impacts for the next frames; see struct Fluids in rt.metal. */
     static native void setFluids(ByteBuffer data, int bytes);
 

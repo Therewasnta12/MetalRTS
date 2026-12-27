@@ -761,6 +761,30 @@ static void glassOnScreen(const float *u, float *out) {
 
 #define JNI(name) Java_dev_metalrt_Native_##name
 
+// src/main/rust: borrows the three buffers for this call only
+extern "C" uint64_t metalrt_split_quads(const jint *interleaved, size_t quads, jint *positions, jint *data);
+
+extern "C" JNIEXPORT jlong JNICALL JNI(splitQuads)(JNIEnv *env, jclass, jintArray interleaved, jint quads,
+        jintArray positions, jintArray data) {
+    if (quads == 0) return 0;
+    // checked here: nothing past this point can tell how long the arrays are
+    if (quads < 0 || env->GetArrayLength(interleaved) < quads * 14LL || env->GetArrayLength(positions) < quads * 12LL
+            || env->GetArrayLength(data) < quads * 2LL) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "quad arrays too short");
+        return 0;
+    }
+    // critical: the arrays are not copied, and no JNI call may happen until all three are released
+    jint *in = (jint *) env->GetPrimitiveArrayCritical(interleaved, nullptr);
+    jint *pos = in ? (jint *) env->GetPrimitiveArrayCritical(positions, nullptr) : nullptr;
+    jint *out = pos ? (jint *) env->GetPrimitiveArrayCritical(data, nullptr) : nullptr;
+    uint64_t counts = out ? metalrt_split_quads(in, quads, pos, out) : 0;
+    if (out) env->ReleasePrimitiveArrayCritical(data, out, 0);
+    if (pos) env->ReleasePrimitiveArrayCritical(positions, pos, 0);
+    if (in) env->ReleasePrimitiveArrayCritical(interleaved, in, JNI_ABORT);
+    if (!out) env->ThrowNew(env->FindClass("java/lang/OutOfMemoryError"), "could not pin quad arrays");
+    return (jlong) counts;
+}
+
 extern "C" JNIEXPORT void JNICALL JNI(setScene)(JNIEnv *env, jclass, jobject verts, jobject quads, jint quadCount,
                                               jobject sections, jint sectionCount) {
     Timed timed{"cpu.setScene"};
