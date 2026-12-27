@@ -138,13 +138,16 @@ final class SceneMesher {
                     && state.getFluidState().isEmpty() && light == 0 && state.getCollisionShape(level, pos).isEmpty();
             boolean modelled = plant || block instanceof FenceBlock || block instanceof FenceGateBlock
                     || block instanceof DoorBlock || block instanceof TrapDoorBlock
-                    || block instanceof IronBarsBlock && !glass
+                    || block instanceof IronBarsBlock && !glass || block instanceof LadderBlock
                     // full-size outlines with holes in the texture: as boxes they shut light in
                     || name.endsWith("spawner") || name.endsWith("grate") || name.equals("vault")
                     || name.equals("beacon") || name.equals("scaffolding");
             List<float[]> shape = new ArrayList<>(); // corners, and the face each rectangle belongs to
             List<Integer> faces = new ArrayList<>();
-            if (modelled) model(state, block instanceof VegetationBlock && (name.contains("grass") || name.contains("fern")) ? 4 : 2,
+            if (modelled) model(state, block instanceof VegetationBlock && (name.contains("grass") || name.contains("fern")) ? 4
+                    // every texel where the hole's shape is seen in the light it lets through
+                    : block instanceof DoorBlock || block instanceof TrapDoorBlock || block instanceof FenceBlock
+                    || block instanceof FenceGateBlock || block instanceof IronBarsBlock || block instanceof LadderBlock ? 1 : 2,
                     plant, shape, faces);
             float[] corners = new float[shape.size() * 12];
             for (int i = 0; i < shape.size(); i++) System.arraycopy(shape.get(i), 0, corners, i * 12, 12);
@@ -462,7 +465,17 @@ final class SceneMesher {
                     if (!cube && !liquid && boxes.isEmpty() && shape == null) continue;
                     int props = water ? look.waterProps() : look.props();
                     int count = cube || liquid ? 1 : boxes.size(), before = quads;
-                    float[] corners = liquid ? fluidCorners(job, states, fluid.getType(), x, y, z, pos) : null;
+                    float[] corners = null, lift = null; // corner heights, index x + 2z
+                    if (liquid) {
+                        Fluid type = fluid.getType();
+                        BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
+                        corners = new float[4];
+                        for (int i = 0; i < 4; i++) corners[i] = corner(job, states, type, x + (i & 1), y, z + (i >> 1), pos, at);
+                        int fx = x, fy = y, fz = z;
+                        lift = Round.lift((cx, cz) -> corner(job, states, type, cx, fy, cz, pos, at), x, z,
+                                height(job, states, type, fx, y, z - 1, pos, at) > 0, height(job, states, type, fx, y, fz + 1, pos, at) > 0,
+                                height(job, states, type, x - 1, y, fz, pos, at) > 0, height(job, states, type, fx + 1, y, fz, pos, at) > 0);
+                    }
                     if (shape != null && look.plant() && !plants) isBare = true;
                     else if (shape != null) {
                         Vec3 at = state.getOffset(pos);
@@ -510,13 +523,23 @@ final class SceneMesher {
                                 y1 = (float) b.maxY;
                                 z1 = (float) b.maxZ;
                             }
-                            if ((quads + 1) * Mesh.STRIDE > out.length) out = Arrays.copyOf(out, out.length * 2);
-                            face(out, quads * Mesh.STRIDE, dir, x + x0, y + y0, z + z0, x + x1, y + y1, z + z1);
-                            if (corners != null) slope(out, quads * Mesh.STRIDE, x, y, z, corners);
-                            out[quads * Mesh.STRIDE + 12] = color;
-                            int material = water ? sloped(props, dir == Direction.UP ? corners : null) : props;
-                            out[quads * Mesh.STRIDE + 13] = material | (((water ? 1 : 0) | dir.ordinal() << 1 | (look.leaves() ? 16 : 0) | (glass ? 32 : 0) | (ice ? 64 : 0) | (light > 0 ? 128 : 0)) << 24);
-                            quads++;
+                            int flags = ((water ? 1 : 0) | dir.ordinal() << 1 | (look.leaves() ? 16 : 0) | (glass ? 32 : 0) | (ice ? 64 : 0) | (light > 0 ? 128 : 0)) << 24;
+                            int cuts = lift != null && dir == Direction.UP ? Round.CUTS : 1;
+                            for (int cut = 0; cut < cuts * cuts; cut++) {
+                                if ((quads + 1) * Mesh.STRIDE > out.length) out = Arrays.copyOf(out, out.length * 2);
+                                int to = quads * Mesh.STRIDE;
+                                float[] top = corners;
+                                if (cuts == 1) {
+                                    face(out, to, dir, x + x0, y + y0, z + z0, x + x1, y + y1, z + z1);
+                                    if (corners != null) slope(out, to, x, y, z, corners);
+                                } else {
+                                    top = rounded(out, to, x, y, z, corners, lift, cut % cuts, cut / cuts);
+                                }
+                                out[to + 12] = color;
+                                int material = water ? sloped(props, dir == Direction.UP ? top : null) : props;
+                                out[to + 13] = material | flags;
+                                quads++;
+                            }
                         }
                     if (light > 0 && quads > before) {  // only sources with a visible face
                         int rgb = Materials.lightColor(name);
@@ -543,33 +566,18 @@ final class SceneMesher {
         return new Built(Mesh.of(out, quads, lamps, 0), isBare);
     }
 
-    /** The surface height at each corner of a fluid block, as vanilla draws it: index x + 2z. */
-    private static float[] fluidCorners(Job job, BlockState[] states, Fluid type, int x, int y, int z, BlockPos pos) {
-        BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
-        float self = height(job, states, type, x, y, z, pos, at);
-        float[] out = new float[4];
+    /** The height of a fluid corner, as MetalRender draws it. x, z: the corner, 0..16. */
+    private static float corner(Job job, BlockState[] states, Fluid type, int x, int y, int z, BlockPos pos, BlockPos.MutableBlockPos at) {
+        float sum = 0, weight = 0;
         for (int i = 0; i < 4; i++) {
-            int dx = (i & 1) * 2 - 1, dz = (i >> 1) * 2 - 1;
-            float a = height(job, states, type, x + dx, y, z, pos, at), b = height(job, states, type, x, y, z + dz, pos, at);
-            if (self >= 1 || a >= 1 || b >= 1) {
-                out[i] = 1;
-                continue;
-            }
-            float sum = 0, weight = 0;
-            float d = a > 0 || b > 0 ? height(job, states, type, x + dx, y, z + dz, pos, at) : -1;
-            if (d >= 1) {
-                out[i] = 1;
-                continue;
-            }
-            for (float h : new float[] { self, a, b, d }) {
-                if (h < 0) continue; // solid blocks do not pull the surface down
-                float w = h >= 0.8f ? 10 : 1; // a nearly full neighbour dominates, or lakes would dent at the shore
-                sum += h * w;
-                weight += w;
-            }
-            out[i] = sum / weight;
+            float h = height(job, states, type, x - 1 + (i & 1), y, z - 1 + (i >> 1), pos, at);
+            if (h >= 1) return 1;
+            if (h < 0) continue; // solid blocks do not pull the surface down
+            float w = h >= 0.8f ? 10 : 1; // a nearly full neighbour dominates, or lakes would dent at the shore
+            sum += h * w;
+            weight += w;
         }
-        return out;
+        return weight > 0 ? sum / weight : 0;
     }
 
     /** 1 for a column of the fluid, its own height, 0 for an opening, -1 for a solid block. */
@@ -592,6 +600,24 @@ final class SceneMesher {
                     pz = Float.intBitsToFloat(out[at + i * 3 + 2]);
             if (py > y + 0.5f) out[at + i * 3 + 1] = Float.floatToRawIntBits(y + corners[(px > x + 0.5f ? 1 : 0) + (pz > z + 0.5f ? 2 : 0)]);
         }
+    }
+
+    /** One sub-quad of a rounded top. Returns corners a block apart with its slope, for sloped(). */
+    private static float[] rounded(int[] out, int at, int x, int y, int z, float[] c, float[] lift, int i, int j) {
+        int n = Round.CUTS;
+        float[] h = new float[4]; // index x + 2z
+        for (int k = 0; k < 4; k++) {
+            int gx = i + (k & 1), gz = j + (k >> 1);
+            float s = (float) gx / n, t = (float) gz / n;
+            h[k] = (c[0] * (1 - s) + c[1] * s) * (1 - t) + (c[2] * (1 - s) + c[3] * s) * t + lift[gx + gz * (n + 1)];
+        }
+        face(out, at, Direction.UP, x + (float) i / n, y, z + (float) j / n, x + (float) (i + 1) / n, y + 1, z + (float) (j + 1) / n);
+        for (int v = 0; v < 4; v++) { // UP's corners run (0,0), (0,1), (1,1), (1,0) in x, z
+            int k = new int[] { 0, 2, 3, 1 }[v];
+            out[at + v * 3 + 1] = Float.floatToRawIntBits(y + h[k]);
+        }
+        for (int k = 0; k < 4; k++) h[k] *= n;
+        return h;
     }
 
     /** Water's roughness and F0 are constants, so their two bytes carry the surface's x and z slope: 127 is level. */
