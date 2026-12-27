@@ -13,9 +13,6 @@ import net.minecraft.world.level.block.state.BlockState;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.List;
 
 /** This frame's light list for the shader: eight floats each, position, range, colour, 1 if carried by an entity. */
 final class Lamps {
@@ -28,7 +25,7 @@ final class Lamps {
     private Lamps() {
     }
 
-    static int update(ClientLevel level, List<float[]> blocks, float partialTick, double eyeX, double eyeY, double eyeZ,
+    static int update(ClientLevel level, float[] blocks, float partialTick, double eyeX, double eyeY, double eyeZ,
             int originX, int originY, int originZ) {
         BUFFER.clear();
         int limit = Math.min(Config.get("lampLimit"), MAX), count = 0;
@@ -73,19 +70,12 @@ final class Lamps {
             put(g[0] - originX, g[1] - originY, g[2] - originZ, g[3], 0xFF7018, 1);
             count++;
         }
-        // then the block sources that reach nearest the camera
-        List<float[]> near = new ArrayList<>(blocks);
-        near.sort(Comparator.comparingDouble(l -> Math.sqrt((l[0] - eyeX) * (l[0] - eyeX)
-                + (l[1] - eyeY) * (l[1] - eyeY) + (l[2] - eyeZ) * (l[2] - eyeZ)) - l[3] * 16));
-        reach = 1e9f;
-        for (float[] l : near) {
-            if (count >= limit) {
-                reach = (float) Math.sqrt((l[0] - eyeX) * (l[0] - eyeX) + (l[1] - eyeY) * (l[1] - eyeY) + (l[2] - eyeZ) * (l[2] - eyeZ));
-                break;
-            }
-            put(l[0] - originX, l[1] - originY, l[2] - originZ, l[3], (int) l[4], 0);
-            count++;
-        }
+        // then the block sources that reach nearest the camera, chosen and written by Rust
+        int sources = blocks.length / 5, room = Math.max(0, limit - count);
+        reach = Native.selectLamps(blocks, sources, eyeX, eyeY, eyeZ, originX, originY, originZ, BUFFER, count, room);
+        int added = Math.min(sources, room);
+        BUFFER.position((count + added) * 32);
+        count += added;
         BUFFER.flip();
         Native.setLights(BUFFER, count);
         return count;

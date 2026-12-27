@@ -16,6 +16,13 @@ final class Native {
     static native void setLights(ByteBuffer lights, int count);
 
     /**
+     * Writes the block lights reaching nearest the eye into {@code out} from light {@code at}, at most {@code room}
+     * of them (src/main/rust). {@code lamps} holds x, y, z, strength, rgb per light. Returns Lamps.reach.
+     */
+    static native float selectLamps(float[] lamps, int count, double eyeX, double eyeY, double eyeZ,
+            int originX, int originY, int originZ, ByteBuffer out, int at, int room);
+
+    /**
      * Splits {@code quads} interleaved quads into positions and data, sorted solid, glass, water (src/main/rust).
      * Returns the solid count in the high 32 bits and the glass count in the low 32.
      */

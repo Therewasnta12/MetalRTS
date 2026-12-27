@@ -45,6 +45,58 @@ fn split(interleaved: &[i32], positions: &mut [i32], data: &mut [i32]) -> u64 {
     (count[0] as u64) << 32 | count[1] as u64
 }
 
+/// Writes this frame's block lights, the ones reaching nearest the eye first, eight floats each as in Lamps.java.
+/// Returns how far from the eye every source made it in: the distance to the first one left out, else 1e9.
+///
+/// # Safety
+/// `lamps` holds `count * 5` floats (x, y, z, strength, packed rgb) and `out` `room * 8`; they do not overlap.
+#[no_mangle]
+pub unsafe extern "C" fn metalrt_select_lamps(
+    lamps: *const f32,
+    count: usize,
+    eye: *const f64,
+    origin: *const i32,
+    out: *mut f32,
+    room: usize,
+) -> f32 {
+    select(
+        slice::from_raw_parts(lamps, count * 5),
+        &*(eye as *const [f64; 3]),
+        &*(origin as *const [i32; 3]),
+        slice::from_raw_parts_mut(out, room * 8),
+    )
+}
+
+fn distance(lamp: &[f32], eye: &[f64; 3]) -> f64 {
+    let d = |i: usize| lamp[i] as f64 - eye[i];
+    (d(0) * d(0) + d(1) * d(1) + d(2) * d(2)).sqrt()
+}
+
+fn select(lamps: &[f32], eye: &[f64; 3], origin: &[i32; 3], out: &mut [f32]) -> f32 {
+    let mut near: Vec<(f64, &[f32])> = lamps
+        .chunks_exact(5)
+        .map(|l| (distance(l, eye) - (l[3] * 16.0) as f64, l))
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0)); // stable, as Java's List.sort
+    let room = out.len() / 8;
+    for ((_, l), to) in near.iter().zip(out.chunks_exact_mut(8)) {
+        let s = l[3].min(2.0);
+        let rgb = l[4] as i32;
+        let channel = |shift: i32| (rgb >> shift & 255) as f32 / 255.0 * s;
+        to.copy_from_slice(&[
+            l[0] - origin[0] as f32,
+            l[1] - origin[1] as f32,
+            l[2] - origin[2] as f32,
+            16.0 * l[3].min(1.25),
+            channel(16),
+            channel(8),
+            channel(0),
+            0.0, // not carried by an entity
+        ]);
+    }
+    near.get(room).map_or(1e9, |(_, l)| distance(l, eye) as f32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

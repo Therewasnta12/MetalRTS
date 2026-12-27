@@ -72,8 +72,8 @@ final class SceneMesher {
     }
 
     private static final int ROW = 44; // bytes per section in the table
-    /** Block light sources of the uploaded scene, world position: x, y, z, strength, rgb. */
-    final List<float[]> lamps = new ArrayList<>();
+    /** Block light sources of the uploaded scene, five floats each: world x, y, z, strength, rgb. */
+    float[] lamps = new float[0];
     private Map<Long, Integer> sent = new HashMap<>(); // shape versions the native side holds
     private final Map<Long, Mesh> meshes = new HashMap<>();
     private final ArrayDeque<int[]> queue = new ArrayDeque<>();
@@ -187,7 +187,7 @@ final class SceneMesher {
             bare.clear();
             looks.clear();
             Cutout.clear(); // a resource reload brings new models
-            lamps.clear();
+            lamps = new float[0];
             Native.setScene(vertices, data, 0, table, 0);
         }
         if (world == null) return;
@@ -586,12 +586,19 @@ final class SceneMesher {
         originX = cx << 4;
         originY = cy << 4;
         originZ = cz << 4;
-        lamps.clear();
+        int lampFloats = 0, lamp = 0;
+        for (var e : sorted.subList(0, used)) lampFloats += e.getValue().lamps().length;
+        lamps = new float[lampFloats];
         for (var e : sorted.subList(0, used)) {
             float[] l = e.getValue().lamps();
             for (int i = 0; i < l.length; i += 5)
-                lamps.add(new float[] { (SectionPos.x(e.getKey()) << 4) + l[i], (SectionPos.y(e.getKey()) << 4) + l[i + 1],
-                        (SectionPos.z(e.getKey()) << 4) + l[i + 2], l[i + 3], l[i + 4] });
+            {
+                lamps[lamp++] = (SectionPos.x(e.getKey()) << 4) + l[i];
+                lamps[lamp++] = (SectionPos.y(e.getKey()) << 4) + l[i + 1];
+                lamps[lamp++] = (SectionPos.z(e.getKey()) << 4) + l[i + 2];
+                lamps[lamp++] = l[i + 3];
+                lamps[lamp++] = l[i + 4];
+            }
             next.put(e.getKey(), e.getValue().version());
             float ox = (SectionPos.x(e.getKey()) - cx) << 4;
             float oy = (SectionPos.y(e.getKey()) - cy) << 4;
