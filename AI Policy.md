@@ -1,6 +1,6 @@
 # AI Policy
 
-This repo is made with the use of generative AI (Artifical Intelligence) via Claude, and I admit it. 
+This repo is made with the use of generative AI (Artifical Intelligence) via Claude, with some contributions made by myself, and I admit it. 
 
 How is this project made?
 
