@@ -14,6 +14,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include "siliconrtskit.h"
 
 static id<MTLDevice> gDevice;
 static id<MTLCommandQueue> gQueue;
@@ -841,14 +842,6 @@ extern "C" JNIEXPORT void JNICALL JNI(setEntities)(JNIEnv *env, jclass, jobject 
     gEntityPrev.assign(p, p + (size_t)quadCount * 12);
 }
 
-// The queue MetalRender draws on, or nil when its layout is not the one we know.
-static id<MTL4CommandQueue> frameQueueOf(jlong mrContext, id<MTLDevice> device) {
-    void **slots = (void **)mrContext;
-    if (!slots || slots[0] != (__bridge void *)device) return nil;
-    id queue = (__bridge id)slots[1];
-    return [NSStringFromClass([queue class]) isEqualToString:@"MRQueue"] ? [queue valueForKey:@"q4"] : nil;
-}
-
 // A small command buffer of our own, between MetalRender's work on the same queue.
 static bool submitExtra(id<MTL4CommandQueue> queue, NSArray<id<MTLTexture>> *textures,
                         void (^encode)(id<MTL4ComputeCommandEncoder>, Frame &),
@@ -1162,14 +1155,9 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         id<MTLTexture> depth = (__bridge id<MTLTexture>)(void *)depthHandle;
         if (!mrContext || !color || !depth) return fail(@"MetalRender has no render target");
 
-        // MetalRender 2.1.x MRContext starts with {device, queue, ...}. Checked by class name so a layout
-        // change in a newer MetalRender disables ray tracing instead of crashing.
-        void **slots = (void **)mrContext;
-        if (slots[0] != (__bridge void *)color.device) return fail(@"unsupported MetalRender version (context layout)");
-        id queue = (__bridge id)slots[1];
-        if (![NSStringFromClass([queue class]) isEqualToString:@"MRQueue"])
-            return fail(@"unsupported MetalRender version (queue)");
-        id<MTL4CommandQueue> frameQueue = [queue valueForKey:@"q4"];
+        NSString *why = nil;
+        id<MTL4CommandQueue> frameQueue = frameQueueOf(mrContext, color.device, &why);
+        if (why) return fail(why);
 
         if (!gDevice) {
             const char *src = env->GetStringUTFChars(shader, nullptr);
