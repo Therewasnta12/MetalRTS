@@ -1,6 +1,6 @@
 # AI Policy
 
-This repo is made with the use of generative AI (Artifical Intelligence) via Claude, with some contributions made by myself, and I admit it. 
+This repo is made with the use of generative AI via Claude, with some contributions made by myself, and I admit it. 
 
 How is this project made?
 
@@ -11,6 +11,8 @@ How is this project made?
 3. Implantation: Everytime Claude is done adding the files, its always tested by me and Claude.
 
 4. Testing: Everytime 1-3 features or bug fixes are finshed or completed, it is tested and seen if and bugs or issues would reoccur/occur or if theres and vunerbities that can cause harm to the user.  Tests include flying around in a world to document the speed and loading, Verifiying lighting doesnt cause people that are photosensitive to have harm, and other reflective and performace tests to verify other issues dont occur. Some bugs or issues might get past or reoccur when a insider build is tested or released. Another thing tested is issues that Claude mightve added like data leaking, usally after a developer build I will run the Security Audit Skill to allow Claude to find bugs or issues that can affect the user and make sures it resolves it,  after these phases.
+
+Some files are made by me and pushed to the repo by Claude and sometimes it refines files for me when there could be an issue that it could already detect
 
 [List of known Bugs](https://github.com/Therewasnta12/MetalRTS/blob/main/bugs.md)
 
