@@ -96,17 +96,6 @@ final class Native {
         }
     }
 
-    /** MetalRender's own terrain headers, then ours. */
-    static String recordSource() throws IOException {
-        StringBuilder source = new StringBuilder();
-        for (String name : new String[] {"/native/shaders/terrain_decode.h", "/native/shaders/terrain_shade.h", "/record.metal"}) {
-            try (InputStream in = resource(name)) {
-                source.append(new String(in.readAllBytes(), StandardCharsets.UTF_8).replaceAll("(?m)^#include \"terrain_.*$", ""));
-            }
-        }
-        return source.toString();
-    }
-
     private static InputStream resource(String name) throws IOException {
         InputStream in = Native.class.getResourceAsStream(name);
         if (in == null) throw new IOException("missing from jar: " + name);

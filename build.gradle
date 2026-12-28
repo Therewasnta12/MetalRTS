@@ -53,7 +53,7 @@ tasks.register('compileRust', Exec) {
 }
 
 tasks.register('compileNative', Exec) {
-    inputs.files 'src/main/native/metalrt.mm', 'src/main/native/acoustics.mm'
+    inputs.files 'src/main/native/metalrt.mm', 'src/main/native/acoustics.mm', 'src/main/native/siliconrtskit.h'
     inputs.files(tasks.named('compileRust'))  // relink when the Rust library changes
     outputs.file nativeDir.map { it.file('jar/libmetalrt.dylib') }
     def jdk = javaToolchains.compilerFor(java.toolchain).get().metadata.installationPath.asFile.path

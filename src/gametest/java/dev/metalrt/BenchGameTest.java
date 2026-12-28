@@ -448,7 +448,7 @@ public class BenchGameTest implements FabricClientGameTest {
 
     private static Object metalRender(String function, Object... args) {
         try {
-            return MetalRT.call(null, function, args);
+            return dev.metalrt.siliconrtskit.SiliconRTSKit.call(null, function, args);
         } catch (ReflectiveOperationException e) {
             throw new AssertionError(e);
         }
