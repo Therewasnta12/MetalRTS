@@ -14,11 +14,11 @@ MESSAGES=(
 
 echo ""
 echo "========================================"
-echo "       METALRT QUICK COMPILER"
+echo "       METALRTS QUICK COMPILER"
 echo "========================================"
 echo ""
-echo "[MetalRT] Starting..."
-echo "[MetalRT] If you mac burns into ash its not my fault :>"
+echo "[MetalRTS] Starting..."
+echo "[MetalRTS] If you mac burns into ash its not my fault :>"
 echo ""
 
 ./gradlew clean build --no-daemon -Dorg.gradle.jvmargs= --console=plain &
@@ -40,13 +40,13 @@ echo ""
 echo "========================================"
 
 if [ $RESULT -eq 0 ]; then
-    echo "[MetalRT] BUILD SUCCESSFUL!"
-    echo "[MetalRT] Usagi isnt coming to eat ur fridge anymore :>."
-    echo "[MetalRT] Your Mac lives."
+    echo "[MetalRTS] BUILD SUCCESSFUL!"
+    echo "[MetalRTS] Usagi isnt coming to eat ur fridge anymore :>."
+    echo "[MetalRTS] Your Mac lives."
 else
-    echo "[MetalRT] BUILD FAILED!"
-    echo "[MetalRT] Usagi is coming to eat your fridge in 3 days."
-    echo "[MetalRT] Check the Gradle errors above."
+    echo "[MetalRTS] BUILD FAILED!"
+    echo "[MetalRTS] Usagi is coming to eat your fridge in 3 days."
+    echo "[MetalRTS] Check the Gradle errors above."
 fi
 
 echo "========================================"
