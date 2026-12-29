@@ -84,7 +84,35 @@ tasks.register('compileUi', Exec) {
             '-o', nativeDir.get().file('ui/libmetalrtui.dylib').asFile.path
 }
 
+// Optional Blood backend (BLOOD.md). Built only with -Pmetalrt.blood, so a normal build needs no Blood compiler.
+def withBlood = providers.gradleProperty('metalrt.blood').present
+def bloodVersion = '0.0.25'
+tasks.register('compileBlood', Exec) {
+    def out = nativeDir.map { it.file('blood/libmetalrt_blood.dylib') }
+    def blood = System.getenv('BLOOD') ?: "${System.getProperty('user.home')}/.blood/toolchains/v${bloodVersion}/blood"
+    inputs.files 'src/main/blood/package.blood', 'src/main/blood/lib.blood'
+    inputs.property 'compiler', blood
+    outputs.file out
+    // Blood refuses a cache inside the checkout; its own are under the Gradle home
+    // one per checkout: a db remembers its sources, and a shared one builds another checkout's
+    def cache = new File(gradle.gradleUserHomeDir, "metalrt-blood/${bloodVersion}/${Integer.toHexString(projectDir.path.hashCode())}")
+    workingDir 'src/main/blood'
+    environment 'BLOOD_CACHE_DIR', "$cache/cache"
+    environment 'XDG_CACHE_HOME', "$cache/xdg"
+    environment 'BLOOD_CC', '/usr/bin/clang'
+    environment 'BLOOD_RELEASE_CC', '/usr/bin/clang'
+    environment 'MACOSX_DEPLOYMENT_TARGET', '26.0'
+    commandLine blood, '--db', "$cache/db", 'build', '.', '--release', '--emit', 'cdylib', '-o', out.get().asFile.path
+    doFirst {
+        def found = new File(blood).canExecute() ? [blood, '--version'].execute().text : 'none'
+        if (!found.startsWith("blood ${bloodVersion} ")) throw new GradleException("Blood ${bloodVersion} needed at ${blood} (found: ${found.trim()}); see BLOOD.md")
+        out.get().asFile.parentFile.mkdirs()
+    }
+}
+
 processResources {
+    if (withBlood) from(tasks.named('compileBlood'))
+    inputs.property 'blood', withBlood
     dependsOn 'checkAcousticShader'
     from(tasks.named('compileMetallib'))
     from(tasks.named('compileNative'))
@@ -142,8 +170,8 @@ tasks.register('testCinematic', Exec) {
 // Rust against the Java it replaced, on random input; needs no game: ./gradlew checkRust
 sourceSets {
     check {
-        compileClasspath += sourceSets.main.output
-        runtimeClasspath += sourceSets.main.output
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
     }
 }
 tasks.register('checkRust', JavaExec) {
@@ -154,8 +182,36 @@ tasks.register('checkRust', JavaExec) {
     jvmArgs '--enable-native-access=ALL-UNNAMED'
 }
 
+// The Blood backend against Rust and a Java reference: ./gradlew checkBlood -Pmetalrt.blood ('-Pbench' also times them)
+def twin = nativeDir.get().file('check/libmesh_twin.dylib').asFile.path
+tasks.register('compileMeshTwin', Exec) {
+    inputs.file 'src/check/rust/mesh_twin.rs'
+    outputs.file twin
+    doFirst { nativeDir.get().dir('check').asFile.mkdirs() }
+    def rustc = new File(System.getenv('CARGO_HOME') ?: "${System.getProperty('user.home')}/.cargo", 'bin/rustc')
+    commandLine rustc.canExecute() ? rustc.path : 'rustc', '--edition', '2021', '--crate-type', 'cdylib', '-C', 'opt-level=3',
+            '-C', 'panic=abort', '-C', 'codegen-units=1', 'src/check/rust/mesh_twin.rs', '-o', twin
+}
+tasks.register('checkBlood', JavaExec) {
+    dependsOn 'processResources'
+    classpath = sourceSets.check.runtimeClasspath
+    mainClass = 'dev.metalrt.BloodCheck'
+    workingDir = layout.buildDirectory.get().asFile // it logs
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    jvmArgs '--enable-native-access=ALL-UNNAMED', '-Dmetalrt.backend=blood'
+    if (providers.gradleProperty('bench').present) {
+        dependsOn 'compileMeshTwin'
+        jvmArgs "-Dtwin=$twin"
+        args 'bench'
+    }
+}
+
 loom.runs.configureEach {
     vmArg "--enable-native-access=ALL-UNNAMED"
+    // -Pmetalrt.backend=blood (with -Pmetalrt.blood), and -Pmetalrt.verify to mesh both ways and compare
+    def backend = providers.gradleProperty('metalrt.backend').orNull
+    if (backend != null) vmArg "-Dmetalrt.backend=${backend}"
+    if (providers.gradleProperty('metalrt.verify').present) vmArg "-Dmetalrt.backend.verify=true"
 }
 
 // In-game check: ./gradlew runClientGameTest (screenshots land in build/run/clientGameTest)

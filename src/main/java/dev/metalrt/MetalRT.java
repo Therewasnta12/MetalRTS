@@ -162,6 +162,7 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         Throwable missing = null;
         try {
             Native.load();
+            LOG.info("CPU backend: {}", Blood.describe());
             shaders = Native.shaderLibrary();
         } catch (Throwable t) {
             missing = t;

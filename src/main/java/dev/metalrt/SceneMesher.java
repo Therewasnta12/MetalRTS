@@ -42,6 +42,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Turns nearby blocks into quads for the acceleration structure. Full cubes, leaves, water and small glowing
@@ -70,7 +71,10 @@ final class SceneMesher {
 
         static Mesh of(int[] interleaved, int quads, float[] lamps, int version) {
             int[] positions = new int[quads * 12], data = new int[quads * 2];
-            long counts = Native.splitQuads(interleaved, quads, positions, data);
+            long start = System.nanoTime();
+            long counts = Blood.active() ? Blood.splitQuads(interleaved, quads, positions, data) : -1;
+            if (counts < 0) counts = Native.splitQuads(interleaved, quads, positions, data);
+            Native.timed("cpu.mesher.split", start);
             return new Mesh(positions, data, lamps, quads, (int) (counts >>> 32), (int) counts, version);
         }
 
@@ -435,8 +439,75 @@ final class SceneMesher {
         return Math.max(Math.abs(sx - SectionPos.x(centre)), Math.abs(sz - SectionPos.z(centre))) <= chunks;
     }
 
+    /** What Blood.meshCubes reads and writes, reused by each thread that meshes. */
+    private static final class Cubes {
+        static final ThreadLocal<Cubes> LOCAL = ThreadLocal.withInitial(Cubes::new);
+        static final int[] UNITS = new int[17];
+        static {
+            for (int i = 0; i <= 16; i++) UNITS[i] = Float.floatToRawIntBits(i);
+        }
+        final int[] cells = new int[18 * 18 * 18], cubes = new int[4096 * 2];
+        int[] out = new int[4096 * 6 * Mesh.STRIDE]; // every face of every block, and grown for Java's quads
+        int[] javaCells = new int[256];
+
+        /** The section and the six layers touching it: all a cube's six faces look at. */
+        void gather(Job job, BlockState[] states, BlockPos.MutableBlockPos at) {
+            long here = job.here();
+            int bx = SectionPos.x(here) << 4, by = SectionPos.y(here) << 4, bz = SectionPos.z(here) << 4;
+            for (int y = -1; y <= 16; y++)
+                for (int z = -1; z <= 16; z++)
+                    for (int x = -1; x <= 16; x++) {
+                        int outside = (x < 0 || x > 15 ? 1 : 0) + (y < 0 || y > 15 ? 1 : 0) + (z < 0 || z > 15 ? 1 : 0);
+                        if (outside > 1) continue; // edges and corners are never looked at
+                        at.set(bx + x, by + y, bz + z);
+                        BlockState state = stateAt(job, states, x, y, z, at);
+                        int cell = BuiltInRegistries.BLOCK.getId(state.getBlock());
+                        if (state.isSolidRender()) cell |= 1 << 20; // no face looks into it: its light is never read
+                        else cell |= lit(job.view(), 0, at);
+                        if (!state.getFluidState().isEmpty()) cell |= 1 << 21;
+                        cells[(y + 1) * 324 + (z + 1) * 18 + x + 1] = cell;
+                    }
+        }
+    }
+
     /** Runs on a worker: the job's view and looks are all it may read. */
     private static Built mesh(Job job) {
+        if (!Blood.active()) return mesh(job, false);
+        Built built = mesh(job, true);
+        if (built == null) return mesh(job, false); // Blood has failed and said so
+        if (Blood.VERIFY) verify(job, built);
+        return built;
+    }
+
+    static final AtomicInteger VERIFIED = new AtomicInteger(), DIFFERENT = new AtomicInteger(), UNSTABLE = new AtomicInteger();
+
+    /** The world is read live, so a mismatch counts only if Java agrees with itself around a second Blood mesh. */
+    private static void verify(Job job, Built blood) {
+        int n = VERIFIED.incrementAndGet();
+        if (n % 500 == 1) MetalRT.LOG.info("Blood verify: {} sections compared, {} differ", n, DIFFERENT.get());
+        if (difference(blood, mesh(job, false)) == null) return;
+        Built java = mesh(job, false), again = mesh(job, true), after = mesh(job, false);
+        if (again == null) return;
+        String what = difference(again, java);
+        if (difference(java, after) != null) UNSTABLE.incrementAndGet();
+        else if (what != null && DIFFERENT.incrementAndGet() < 20)
+            MetalRT.LOG.error("Blood mesh differs from Java at section {} {} {}: {}", SectionPos.x(job.here()),
+                    SectionPos.y(job.here()), SectionPos.z(job.here()), what);
+    }
+
+    private static String difference(Built blood, Built java) {
+        Mesh a = blood.mesh(), b = java.mesh();
+        if (a.quads() != b.quads() || a.solid() != b.solid() || a.glass() != b.glass())
+            return "quads/solid/glass " + a.quads() + "/" + a.solid() + "/" + a.glass() + " for " + b.quads() + "/" + b.solid() + "/" + b.glass();
+        if (blood.bare() != java.bare()) return "bare " + blood.bare();
+        int at = Arrays.mismatch(a.positions(), b.positions());
+        if (at >= 0) return "positions[" + at + "]";
+        if ((at = Arrays.mismatch(a.data(), b.data())) >= 0) return "data[" + at + "]";
+        return Arrays.equals(a.lamps(), b.lamps()) ? null : "lamps";
+    }
+
+    /** With cubes, plain full blocks are left to Blood (null if that fails). */
+    private static Built mesh(Job job, boolean cubes) {
         long start = System.nanoTime(), here = job.here();
         int bx = SectionPos.x(here) << 4, by = SectionPos.y(here) << 4, bz = SectionPos.z(here) << 4;
         BlockAndTintGetter view = job.view();
@@ -446,6 +517,8 @@ final class SceneMesher {
         for (int i = 0; i < 4096; i++) states[i] = view.getBlockState(pos.set(bx + (i & 15), by + (i >> 8), bz + (i >> 4 & 15)));
         int[] out = new int[256];
         int quads = 0;
+        Cubes blood = cubes ? Cubes.LOCAL.get() : null;
+        if (cubes) Arrays.fill(blood.cubes, -1);
         // neighbouring sources of one colour merge per 4x4x4 cell: a lava lake is not thousands of lights
         Map<Long, float[]> cells = new LinkedHashMap<>();  // x, y, z sums, light, rgb, count
         BlockPos.MutableBlockPos next = new BlockPos.MutableBlockPos();
@@ -503,7 +576,14 @@ final class SceneMesher {
                             quads++;
                         }
                     }
-                    for (int box = 0; box < count; box++)
+                    // a lamp needs to know whether it showed a face, so it stays here
+                    boolean plain = cubes && cube && shape == null && light == 0;
+                    if (plain) {
+                        int c = y << 8 | z << 4 | x;
+                        blood.cubes[c * 2] = color & 0xFFFFFF;
+                        blood.cubes[c * 2 + 1] = look.props() | ((look.leaves() ? 16 : 0) | (glass ? 32 : 0) | (ice ? 64 : 0)) << 24;
+                    }
+                    for (int box = 0; box < (plain ? 0 : count); box++)
                         for (Direction dir : DIRECTIONS) {
                             float x0 = 0, y0 = 0, z0 = 0, x1 = 1, y1 = 1, z1 = 1;
                             if (cube || liquid) {
@@ -547,6 +627,10 @@ final class SceneMesher {
                                 quads++;
                             }
                         }
+                    if (cubes && quads > before) { // Blood puts these back among its own, by cell
+                        if (quads > blood.javaCells.length) blood.javaCells = Arrays.copyOf(blood.javaCells, quads * 2);
+                        Arrays.fill(blood.javaCells, before, quads, y << 8 | z << 4 | x);
+                    }
                     if (light > 0 && quads > before) {  // only sources with a visible face
                         int rgb = Materials.lightColor(name);
                         float[] c = cells.computeIfAbsent((long) rgb << 12 | (x >> 2) << 8 | (y >> 2) << 4 | z >> 2,
@@ -568,8 +652,24 @@ final class SceneMesher {
             lamps[at++] = c[3] * Math.min((float) Math.sqrt(c[5]), 2);
             lamps[at++] = c[4];
         }
+        if (cubes) {
+            long gather = System.nanoTime();
+            blood.gather(job, states, next);
+            Native.timed("cpu.mesher.gather", gather);
+            if (blood.out.length < (quads + 4096 * 6) * Mesh.STRIDE) blood.out = new int[(quads + 4096 * 6) * Mesh.STRIDE];
+            long kernel = System.nanoTime();
+            long result = Blood.meshCubes(blood.cells, blood.cubes, out, blood.javaCells, quads, Cubes.UNITS,
+                    !plants && job.skyLight(), blood.out);
+            Native.timed("cpu.mesher.kernel", kernel);
+            if (result < 0) return null;
+            out = blood.out;
+            quads = (int) (result >>> 1);
+            isBare |= (result & 1) != 0;
+        }
         Native.timed("cpu.mesher.section", start);
-        return new Built(Mesh.of(out, quads, lamps, 0), isBare);
+        Mesh mesh = Mesh.of(out, quads, lamps, 0);
+        Native.timed("cpu.mesher.total", start);
+        return new Built(mesh, isBare);
     }
 
     /** The height of a fluid corner, as MetalRender draws it. x, z: the corner, 0..16. */
