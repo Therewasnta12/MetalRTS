@@ -738,8 +738,8 @@ kernel void waveKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration
 }
 
 // Sunlight focused by ripples onto what lies under water, as extra light: 0 under still water, high on the thin
-// filaments, a little below 0 between them. A net of cell borders, each point moved as far as the slopes of the
-// travelling waves above bend its ray, so the filaments curve, stretch and pinch with them. p is where the ray to the
+// filaments, a little below 0 between them. A net of cell borders bent by four
+// travelling waves (the caller adds the simulated surface's own slope), so the filaments curve, stretch and pinch. p is where the ray to the
 // sun leaves the water (wraps at 512), blur the width of a pixel there. Speeds are per hour, like the time.
 static float caustic(float2 p, float t, float depth, float blur) {
     constexpr float2 wave[4] = {float2(131, 57), float2(-79, 191), float2(-307, -131), float2(89, -397)};
@@ -2108,12 +2108,17 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
                 float pixel = len * length(normalize(unproject(u, uv + float2(1.0 / out.get_width(), 0), 0.5)) - ray_)
                             / max(abs(ray_.y), 0.3);
                 float web = caustic(entry + bent + u.p6.xy, u.p6.z, deep, pixel);
-                // the surface's sun (r.a) misses ledges and overhangs below it: one short ray, only where it shows
-                if (waterPx && web > 0.03
-                    && !clearPath({accel, quads}, floorAt - ray_ * 0.05, sun, min(deep / sun.y, 24.0))) web = 0;
                 float3 kept = exp(-float3(0.22, 0.055, 0.04) * deep - deep / 14) * smoothstep(0.1, 0.7, deep);
-                c = max(c + base * u.sunColor.rgb * kept * web * 0.6 * u.p7.y * r.a * saturate(u.sunDir.y * 2.5)
-                        * saturate(2 - len / 32), 0.0);
+                float3 add = base * u.sunColor.rgb * kept * web * 0.6 * u.p7.y * r.a * saturate(u.sunDir.y * 2.5)
+                           * saturate(2 - len / 32);
+                // The surface's sun (r.a) misses ledges and overhangs below it: one short ray, only where a filament
+                // shows. Lit water alone darkens between them, or shade would keep a faint net.
+                if (waterPx) {
+                    add = max(add - 0.004, 0.0);
+                    if (any(add > 0) && !clearPath({accel, quads}, floorAt - ray_ * 0.05 + sun * 0.02, sun,
+                                                   min(deep / sun.y, 24.0))) add = 0;
+                }
+                c = max(c + add, 0.0);
             }
         }
         if (waves) {
