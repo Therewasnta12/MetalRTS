@@ -77,7 +77,7 @@ final class Lamps {
         BUFFER.position((count + added) * 32);
         count += added;
         BUFFER.flip();
-        Native.setLights(BUFFER, count, Config.on("lampGrid"));
+        Native.setLights(BUFFER, count);
         return count;
     }
 

@@ -12,7 +12,7 @@ final class Native {
     /** Vertices only for sections whose table row says where theirs start; the others keep what was sent before. */
     static native void setScene(ByteBuffer vertices, ByteBuffer quads, int quadCount, ByteBuffer sections, int sectionCount);
 
-    static native void setLights(ByteBuffer lights, int count, boolean grid);
+    static native void setLights(ByteBuffer lights, int count);
 
     /**
      * Writes the block lights reaching nearest the eye into {@code out} from light {@code at}, at most {@code room}
@@ -25,9 +25,6 @@ final class Native {
      * Splits {@code quads} interleaved quads into positions and data, sorted solid, glass, water (src/main/rust).
      * Returns the solid count in the high 32 bits and the glass count in the low 32.
      */
-    /** Joins identical whole block faces of an interleaved mesh in place; returns how many quads are left. */
-    static native int mergeFaces(int[] interleaved, int quads);
-
     static native long splitQuads(int[] interleaved, int quads, int[] positions, int[] data);
 
     /** Fluid impacts for the next frames; see struct Fluids in rt.metal. */
