@@ -612,7 +612,7 @@ final class SceneMesher {
                             }
                             int flags = ((water ? 1 : 0) | dir.ordinal() << 1 | (look.leaves() ? 16 : 0) | (glass ? 32 : 0) | (ice ? 64 : 0) | (light > 0 ? 128 : 0)) << 24;
                             int cuts = lift != null && dir == Direction.UP ? Round.CUTS : 1;
-                            // water has no emission: that byte says which sides a fall comes down on
+                            // water has no emission: that byte says which neighbours a fall comes down in
                             int churn = water && dir == Direction.UP ? falls(job, states, fluid.getType(), x, y, z, next) << 16 : 0;
                             for (int cut = 0; cut < cuts * cuts; cut++) {
                                 if ((quads + 1) * Mesh.STRIDE > out.length) out = Arrays.copyOf(out, out.length * 2);
@@ -676,11 +676,11 @@ final class SceneMesher {
         return new Built(mesh, isBare);
     }
 
-    /** Bit per side a fall comes down on, at this height or into this block from above: west, east, north, south. */
+    /** Bit per neighbour a fall comes down in, at this height or from above; the order is rt.metal's nearFall. */
     private static int falls(Job job, BlockState[] states, Fluid type, int x, int y, int z, BlockPos.MutableBlockPos at) {
         int mask = 0;
-        for (int i = 0; i < 4; i++) {
-            int nx = x + (i < 2 ? i * 2 - 1 : 0), nz = z + (i < 2 ? 0 : i * 2 - 5);
+        for (int i = 0; i < 8; i++) {
+            int nx = x + AROUND[i][0], nz = z + AROUND[i][1];
             for (int ny = y; ny <= y + 1; ny++) {
                 at.set((SectionPos.x(job.here()) << 4) + nx, (SectionPos.y(job.here()) << 4) + ny, (SectionPos.z(job.here()) << 4) + nz);
                 FluidState f = stateAt(job, states, nx, ny, nz, at).getFluidState();
@@ -689,6 +689,8 @@ final class SceneMesher {
         }
         return mask;
     }
+
+    private static final int[][] AROUND = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 }, { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } };
 
     /** The height of a fluid corner, as MetalRender draws it. x, z: the corner, 0..16. */
     private static float corner(Job job, BlockState[] states, Fluid type, int x, int y, int z, BlockPos pos, BlockPos.MutableBlockPos at) {

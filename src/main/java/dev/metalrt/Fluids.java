@@ -230,6 +230,11 @@ final class Fluids {
         return out;
     }
 
+    private static boolean eyeInLava() {
+        double[] s = level == null ? null : surface(eyeX, eyeY, eyeZ);
+        return s != null && s[0] == LAVA;
+    }
+
     /** Mirrors struct Fluids in rt.metal. */
     static void send(int originX, int originY, int originZ) {
         long now = System.nanoTime();
@@ -237,7 +242,8 @@ final class Fluids {
         BUFFER.clear();
         put(EVENTS_ALIVE.size(), lavaNear && Config.on("lavaBubbles") ? quality() == 0 ? 1 : 2 : 0,
                 lavaNear && Config.on("lavaHaze") && quality() > 0 ? 1 : 0,
-                Config.on("fluids") ? Config.pct("lavaDeform") : -1);  // below 0: vanilla's lava
+                // below 0: vanilla's lava, which also keeps its own thick fog when the eye is in it
+                Config.on("fluids") && !eyeInLava() ? Config.pct("lavaDeform") : -1);
         put(Config.on("waterRipples") ? 1 : 0, Config.get("splashStyle"), Config.get("waterSplash"), Config.get("lavaSplash"));
         for (Event v : EVENTS_ALIVE) {
             Impact i = v.impact;

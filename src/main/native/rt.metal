@@ -159,7 +159,7 @@ struct Hit {
     float rough, metal, emit;
     bool water, leaves, glass, ice, listed, plant;
     uint face, lightmap;
-    uint churn;  // water: sides a fall comes down on
+    uint churn;  // water: neighbours a fall comes down in
 };
 
 constant float3 FACE_N[6] = {float3(0, -1, 0), float3(0, 1, 0), float3(0, 0, -1),
@@ -570,6 +570,22 @@ static float downhill(float2 p, float height, int2 cells, float t, float speed) 
     return saturate((two - 1) * 0.7 + 0.5);
 }
 
+// 1 at the edge of a block a fall comes down in, 0 a block away. mask: the 8 blocks around, in the mesher's order.
+static float nearFall(float2 in, uint mask) {
+    constexpr float2 cell[8] = {float2(-1, 0), float2(1, 0), float2(0, -1), float2(0, 1),
+                                float2(-1, -1), float2(1, -1), float2(-1, 1), float2(1, 1)};
+    float near = 0;
+    for (; mask; mask &= mask - 1) {
+        float2 o = cell[ctz(mask)];
+        near = max(near, 1 - length(max(max(o - in, in - o - 1), 0.0)));
+    }
+    return near;
+}
+
+// How much a fluid top is running, from its height in the block: a source stands 8/9 high and the first flowing
+// level below it. Height is shared between neighbouring quads, so unlike a quad's slope this has no edges.
+static float running(float height) { return saturate(abs(fract(height) - 8.0 / 9) * 4.5); }
+
 // Streaks falling down an upright face. at: along the face and world height; speed in blocks a second.
 static float fallNoise(float2 at, int2 cells, float t, float speed) {
     return vnoise(at, cells, float2(0, speed * t * cells.y / 512));
@@ -587,21 +603,20 @@ static float lavaHeat(float3 p, float2 world, float height, float3 n, float t, f
         patch = fallNoise(at, int2(269, 113), t, 0.4);
     } else {
         float2 at = world + warp * 1.6;
-        float running = saturate(length(n.xz) * 12);  // any real slope counts in full, or each quad would differ
+        float run = running(height);
         // only what shows is computed: nearly every pixel is wholly still or wholly running
-        patch = running < 1 ? vnoise(at, int2(131, 139), float2(-0.015, 0.022) * t * float2(131, 139) / 512) : 0.0;
-        if (running > 0)
-            patch = mix(patch, vnoise(float2(height * 6 + t * 0.25, at.x + at.y), int2(113, 149), 0), running);
+        patch = run < 1 ? vnoise(at, int2(131, 139), float2(-0.015, 0.022) * t * float2(131, 139) / 512) : 0.0;
+        if (run > 0) patch = mix(patch, vnoise(float2(height * 6 + t * 0.25, at.x + at.y), int2(113, 149), 0), run);
         // bent once more by the patches, so the cracks do not follow the noise's square lattice
         float2 bent = at + float2(patch - 0.5, 0.5 - patch) * 2.2;
-        seam = running < 1 ? vnoise(bent, int2(373, 359), float2(0.03, 0.017) * t * float2(373, 359) / 512) : 0.0;
-        if (running > 0) seam = mix(seam, downhill(bent, height, int2(307, 353), t, 0.35), running);
+        seam = run < 1 ? vnoise(bent, int2(373, 359), float2(0.03, 0.017) * t * float2(373, 359) / 512) : 0.0;
+        if (run > 0) seam = mix(seam, downhill(bent, height, int2(307, 353), t, 0.35), run);
     }
     float crack = pow(saturate(1 - abs(seam * 2 - 1) * 1.6), 3.0);
     crack = mix(0.22, crack, saturate(1.5 - dist / 48));  // far lines would only shimmer
     float melt = smoothstep(0.62, 0.85, patch);  // open pools
     float breath = 0.9 + 0.1 * sin(t * 0.8 + patch * 19);
-    return saturate((0.16 + crack * (0.35 + 0.7 * patch) + melt * 0.45 + (upright ? 0.2 : saturate(length(n.xz) * 12) * 0.08)) * breath);
+    return saturate((0.16 + crack * (0.35 + 0.7 * patch) + melt * 0.45 + (upright ? 0.2 : running(height) * 0.08)) * breath);
 }
 
 // One thing that hit a fluid. Everything it causes is a function of its age, so nothing is simulated or stored.
@@ -1169,7 +1184,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
     outLight.write(rest ? float4(0, 0, 0, -1) : float4(finite(gi), ao), id);
     outRefl.write(float4(finite(lamp), sun), id);
     // the normal's length tags the material: 2 water, 3 metal, 4 glowing, below 1.5 plain with F0 = length - 1
-    float tag = water ? 2 + 0.002 * surf.churn : surf.hit && surf.emit > 0 ? 4 : surf.hit && metal > 0.5 && u.p2.x > 0.5 && u.p2.z > 0.5 ? 3 : surf.hit && metal < 0.5 ? 1 + metal : 1.04;
+    float tag = water ? 2 + 0.001 * surf.churn : surf.hit && surf.emit > 0 ? 4 : surf.hit && metal > 0.5 && u.p2.x > 0.5 && u.p2.z > 0.5 ? 3 : surf.hit && metal < 0.5 ? 1 + metal : 1.04;
     outGeom.write(float4(n * tag, dist), id);
     outMat.write(float4(albedo, shiny ? rough : 1.0), id);
 }
@@ -1978,10 +1993,10 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
             height = wave.x * fade * flat_;
             crash = wave.y;
             wn = waveNormal(field, u, (ray_ * t).xz, dist, max(u.p7.x, 0.4) * u.p8.y);
-            if (steep > 0.01) {  // lean with the surface, and carry ripples downhill
-                wn = normalize(wn + float3(tilt.x, 0, tilt.z));
-                float detail = saturate(1 - dist / 64) * saturate(steep * 12);
-                float level = u.camOff.y + planeY + u.info.z;  // this water's height in the world
+            if (steep > 0.01) wn = normalize(wn + float3(tilt.x, 0, tilt.z));  // lean with the surface
+            float level = u.camOff.y + planeY + u.info.z;  // this water's height in the world
+            float detail = saturate(1 - dist / 64) * running(level);
+            if (detail > 0) {  // carry ripples downhill
                 float2 bent = at_ + (vnoise(at_, int2(419, 431), 0) - 0.5) * float2(1.3, -0.9);  // no lattice
                 float long_ = downhill(bent, level, int2(1231, 373), u.p6.z, 1.8) - 0.5;
                 float fine = downhill(bent, level, int2(2551, 911), u.p6.z, 2.9) - 0.5;
@@ -1989,10 +2004,9 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
                 wn = normalize(wn + float3(long_, 0, fine) * 0.18 * detail);
                 foam = smoothstep(0.2, 0.7, steep) * smoothstep(0.05, 0.35, long_ + fine) * 0.55 * detail;
             }
-            uint mask = uint(max(length(nearGeom.xyz) - 2, 0.0) * 500 + 0.5);
+            uint mask = uint(max(length(nearGeom.xyz) - 2, 0.0) * 1000 + 0.5);
             if (mask != 0 && dist < 96) {  // boiling where a fall comes down, thinning away from it
-                float2 in = fract(at_);
-                float near = max(max(mask & 1 ? 1 - in.x : 0, mask & 2 ? in.x : 0), max(mask & 4 ? 1 - in.y : 0, mask & 8 ? in.y : 0));
+                float near = nearFall(fract(at_), mask);
                 float boil = vnoise(at_, int2(1801, 1693), float2(u.p6.z * 3.1, u.p6.z * 2.3)) * 0.55
                            + vnoise(at_.yx, int2(3203, 2999), float2(-u.p6.z * 4.3, u.p6.z * 3.7)) * 0.45;
                 foam = max(foam, smoothstep(0.75, 0.25, boil - near * near * 0.6 + 0.3) * near * 0.85);
@@ -2181,12 +2195,15 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
                 c = mix(c * (0.92 + 0.16 * sheet), float3(0.85, 0.93, 1) * day, white * 0.7);
             }
         }
-        if (!lean && fluids.info.w >= 0 && isLava(nearGeom, nearMat)) {
+        // under water the raster picture is fogged, and there is nothing to redraw it with
+        if (!lean && fluids.info.w >= 0 && u.p5.w < 0.5 && isLava(nearGeom, nearMat)) {
             // lava may not be in the depth buffer: find this pixel's spot on its plane from the traced sample
             float3 face = normalize(nearGeom.xyz);
             float3 sample_ = normalize(unproject(u, (float2(bestAt) + 0.5) / half_, 0.5)) * nearGeom.w;
             float t = dot(face, sample_) / min(dot(face, ray_), -0.02);
-            if (t > 0 && t < 96 && (dist < 0 || t < dist + 0.1 + 0.01 * t)) {
+            // glass writes no depth and is already in the raster picture: keep that, or the pane vanishes
+            if (t > 0 && t < 96 && (dist < 0 || t < dist + 0.1 + 0.01 * t)
+                && !(u.p8.w > 0.5 && trace({accel, quads}, u.camOff.xyz, ray_, t, GLASS).hit)) {
                 float3 p = u.camOff.xyz + ray_ * t;
                 bool top = face.y > 0.5;
                 float4 shape = top && t < 64 && (fluids.info.y > 0 || fluids.info.x > 0)
@@ -2198,7 +2215,8 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
                     melt *= clamp(0.35 + 0.65 * saturate(dot(ln, -ray_)) / max(-ray_.y, 0.2) + 0.5 * dot(ln.xz, float2(0.6, 0.35)), 0.3, 1.5);
                     melt = shape.w < 0 ? mix(melt, molten(0.12), saturate(-shape.w)) : mix(melt, molten(0.55 + 0.45 * shape.w), saturate(shape.w) * 0.8);
                 }
-                c = mix(melt, c, smoothstep(64.0, 96.0, t));
+                // without our sky nothing fogs this later (the Nether): fade into the game's own fog sooner
+                c = mix(melt, c, smoothstep(k.sky.x > 0.5 ? 64.0 : 24.0, 96.0, t));
             }
         }
         c = mix(exact ? vanilla : base, c, near);
