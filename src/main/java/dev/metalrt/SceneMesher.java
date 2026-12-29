@@ -193,6 +193,7 @@ final class SceneMesher {
     }
     private int radius, ticks;
     private boolean dirty, farDirty, pack, urgent;
+    private static volatile boolean merge;  // read by the mesher threads
     private int lastUpload;
     boolean relit; // a nearby change went up: the renderer drops most of its lighting history, then clears this
     private final int[] versions = new int[1];
@@ -214,7 +215,8 @@ final class SceneMesher {
     }
 
     void tick(ClientLevel world, BlockPos player) {
-        if (world != level || radius != wantedRadius() || pack != Config.on("pbrPack")) {
+        if (world != level || radius != wantedRadius() || pack != Config.on("pbrPack") || merge != Config.on("mergeFaces")) {
+            merge = Config.on("mergeFaces");
             pack = Config.on("pbrPack");  // materials are baked into the meshes
             level = world;
             radius = wantedRadius();
@@ -568,6 +570,8 @@ final class SceneMesher {
             lamps[at++] = c[3] * Math.min((float) Math.sqrt(c[5]), 2);
             lamps[at++] = c[4];
         }
+        // near the player a light change must not alter the shape, which would rebuild the structure
+        if (merge && !plants) quads = Native.mergeFaces(out, quads);
         Native.timed("cpu.mesher.section", start);
         return new Built(Mesh.of(out, quads, lamps, 0), isBare);
     }

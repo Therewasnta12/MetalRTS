@@ -106,6 +106,9 @@ final class Config {
                 "Sends half as much new terrain to the graphics card at once: smaller stutters while flying, but new land appears later.");
         toggle("viewFirst", "Load what you see first", false,
                 "When new terrain has to wait, what is in front of you goes first. Nothing is removed from shadows or reflections.");
+        toggle("lampGrid", "Light grid", false, "Each pixel only looks at the lights that can reach it. Helps with hundreds of lights.");
+        toggle("skipHiddenGlass", "Skip hidden glass", false, "Does not search for glass in parts of the picture where it is all behind something.");
+        toggle("mergeFaces", "Merge faraway faces", false, "Joins identical block faces more than 8 chunks away, so rays have less to search.");
         toggle("fluidLod", "Fewer droplets far away", true, "Fewer droplets for splashes further away.");
 
         section = "Sky";

@@ -5,13 +5,25 @@ unless stated. Heavy bench preset (`BenchGameTest.BASE`) except the "defaults" r
 
 ## Result
 
-No renderer change ships. A light grid was built and measured, then dropped. Of the six ideas most already exist in some
-form; LOD face merging, occlusion of hidden glass and an upload cap for flying stutter are still open.
+Each idea that fits now has a toggle in the new **Optimization** settings tab. **All new toggles are off and none of
+their effects is measured in the final code.** The sections after the table record the earlier audit and measurements.
+
+| Setting | For | What it does | State |
+|---|---|---|---|
+| Smaller scene uploads | batching | halves the per-upload quad cap | builds; effect unmeasured |
+| Load what you see first | frustum | view order within one chunk ring; removes nothing | builds; effect unmeasured |
+| Light grid | object culling | per-cell lamp lists; plain loop when off | builds; see measurements below for the first version |
+| Skip hidden glass | occlusion | no glass search in tiles where every pane is farther than everything seen | builds; effect unmeasured; a gap thinner than a trace pixel could miss glass |
+| Merge faraway faces | LOD | joins identical block faces beyond 8 chunks (Rust, unit tested) | builds; effect unmeasured, pictures unchecked |
+| Rest settled light | light baking | existed already, moved to this tab | unchanged |
+
+No shader change was needed for merging: ray-traced faces have one colour and material and no texture coordinates.
+`build`, `checkRust`, `testRtskit`, `testCinematic` and `cargo test` passed. The new toggles were not run in game.
 
 MetalRTS rasterizes no terrain: MetalRender draws and culls what the camera sees. MetalRTS keeps the scene that rays
 hit, where off-screen blocks still cast shadows and show in reflections, so it must not be culled by the camera.
 
-## Light grid (built, measured, not kept)
+## Light grid, first version (measured)
 
 Rust marked, for 16^3 cells of 8 blocks around the camera, which lamps reach each cell, and `lampLight` visited only
 those. Timed in one run against `main`'s shader, taking turns every 24 frames (`METALRT_AB`). `traceKernel` median GPU
@@ -28,9 +40,9 @@ It only pays at 256 lamps (-1.25 ms of about 52 ms GPU time), gains nothing at t
 
 An earlier comparison of grid on against grid off suggested twice the gain. That was wrong: both sides ran the new loop.
 
-The full patch is not in this branch's final tree; it is commit `0bdbab9` in the branch history.
+The version in the tree differs: with the setting off it runs a plain loop again. That has not been re-measured.
 
-## The six
+## The audit, before these toggles
 
 | # | Already there | Added | Not done, and why |
 |---|---|---|---|
@@ -45,8 +57,8 @@ The full patch is not in this branch's final tree; it is commit `0bdbab9` in the
 
 Counting groups of edge-touching, same-plane faces with identical data words over 18,000 section meshes built during a
 bench run: 6.32 M faces fell into 3.35 M groups. Merging could remove **at most 47%** of faces; rectangles-only merging
-would remove fewer, and tiling textures over a merged face needs shader work. Whether fewer faces would make rays faster
-here was not measured. The counter was temporary and is not in the tree.
+would remove fewer, and whether fewer faces would make rays faster
+here was not measured. The counter was temporary. "Merge faraway faces" now does the merging beyond 8 chunks.
 
 ## Baseline
 
