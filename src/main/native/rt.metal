@@ -384,16 +384,16 @@ static float3 lampLight(Bound b, float3 p, float3 n, bool flat_, int samples, th
     int pick[4] = {-1, -1, -1, -1};
     float3 light[4];
     float total = 0, weight[4];
-    for (int i = 0; i < count; i++) {
+    auto consider = [&](int i) {
         float4 at = b.lamps[i].pos;
         float3 to = at.xyz - p;
         float d2 = length_squared(to), range2 = at.w * at.w;
-        if (d2 >= range2) continue;
+        if (d2 >= range2) return;
         float window = 1 - d2 * d2 / (range2 * range2);
         float facing = flat_ ? 0.7 : saturate((dot(n, to) / sqrt(max(d2, 1e-4)) + 0.15) / 1.15);
         float3 c = b.lamps[i].col.rgb * (facing * window * window * 1.6 / (1 + d2 * 0.1));
         float w = max3(c.x, c.y, c.z);
-        if (w < 0.004) continue;
+        if (w < 0.004) return;
         total += w;
         for (int k = 0; k < samples; k++)
             if (rnd(seed) * total <= w) {
@@ -401,6 +401,19 @@ static float3 lampLight(Bound b, float3 p, float3 n, bool flat_, int samples, th
                 light[k] = c;
                 weight[k] = w;
             }
+    };
+    // after the lamps: the light grid's corner (w 1 when on), then per 8 block cell the lamps that reach it
+    const device float4* head = (const device float4*)(b.lamps + 256);
+    float3 cell = floor((p - head->xyz) / 8);
+    if (head->w > 0 && all(cell >= 0) && all(cell < 16)) {
+        const device uint* bits = (const device uint*)(head + 1) + int(dot(cell, float3(1, 16, 256))) * 8;
+        for (int word = 0; word * 32 < count; word++)
+            for (uint left = bits[word]; left; left &= left - 1) {
+                int i = word * 32 + int(ctz(left));
+                if (i < count) consider(i);
+            }
+    } else {
+        for (int i = 0; i < count; i++) consider(i);
     }
     float3 sum = 0;
     int tried = 0, open = 0;
@@ -1257,7 +1270,7 @@ struct TileArgs { atomic_uint groups; uint y, z, pad; };
 // x, y, and in the top bit whether glass may show there
 static uint2 tileAt(const device uint* tiles, uint i) { return uint2(tiles[i] & 0xffff, tiles[i] >> 16 & 0x7fff) * 8; }
 
-struct GlassRects { uint count, pad[3]; float4 at[64]; };  // filled by glassOnScreen
+struct GlassRects { uint count, pad[3]; float4 at[64]; float near[64]; };  // filled by glassOnScreen
 
 // Sun visibility on its own grid, finer than the other rays: nothing filters or stretches it, so edges stay crisp.
 // shortcut: the trace pass still casts its own sun rays for stained glass and as the coarse value; drop them if they cost
@@ -1298,13 +1311,22 @@ kernel void reflectTilesKernel(constant Uniforms& u [[buffer(0)]], constant Glas
     int2 size = int2(geom.get_width(), geom.get_height());
     float2 scale = float2(size) / float2(spec.get_width(), spec.get_height());
     float2 tile = 8 / float2(spec.get_width(), spec.get_height()), uv0 = float2(id) * tile;
+    int2 from = max(int2(floor(float2(id * 8) * scale)) - 1, int2(0)), to = min(int2(ceil(float2(id * 8 + 8) * scale)) + 1, size);
     bool glass = false;
-    for (uint i = 0; i < panes.count && !glass; i++)
-        glass = all(uv0 - tile < panes.at[i].zw) && all(uv0 + 2 * tile > panes.at[i].xy);
+    float far = -1;  // the farthest thing in the tile, read only when a pane could be behind all of it
+    for (uint i = 0; i < panes.count && !glass; i++) {
+        if (!(all(uv0 - tile < panes.at[i].zw) && all(uv0 + 2 * tile > panes.at[i].xy))) continue;
+        if (far < 0 && panes.near[i] > 0)
+            for (int y = from.y; y < to.y; y++)
+                for (int x = from.x; x < to.x; x++) {
+                    float dist = geom.read(uint2(x, y)).w;
+                    far = max(far, dist < 0 ? 64.0 : dist);
+                }
+        glass = panes.near[i] <= 0 || panes.near[i] <= far * 1.05 + 1;
+    }
     // glass is found by a ray per pixel, and MetalFX and the debug views read every pixel
     bool busy = glass || u.skyLight.w > 0.5 || u.p4.x > 0.5, empty = false;
     float lo = 1e9, hi = -1;
-    int2 from = max(int2(floor(float2(id * 8) * scale)) - 1, int2(0)), to = min(int2(ceil(float2(id * 8 + 8) * scale)) + 1, size);
     for (int y = from.y; y < to.y && !busy; y++)
         for (int x = from.x; x < to.x && !busy; x++) {
             float dist = geom.read(uint2(x, y)).w;
