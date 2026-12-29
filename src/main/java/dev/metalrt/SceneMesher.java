@@ -658,14 +658,24 @@ final class SceneMesher {
         List<Map.Entry<Long, Mesh>> sorted = new ArrayList<>(); // most sections are empty: leave them out of the sort
         for (var e : meshes.entrySet()) if (e.getValue().quads() > 0) sorted.add(e);
         // by ground distance: reach and the fade are measured that way
-        sorted.sort(Comparator.comparingInt(e -> sq(SectionPos.x(e.getKey()) - cx) + sq(SectionPos.z(e.getKey()) - cz)));
+        Comparator<Map.Entry<Long, Mesh>> byDistance =
+                Comparator.comparingInt(e -> sq(SectionPos.x(e.getKey()) - cx) + sq(SectionPos.z(e.getKey()) - cz));
+        var eye = Minecraft.getInstance().getCameraEntity();
+        if (Config.on("viewFirst") && eye != null) {
+            // order only, within one chunk ring: which of equally near sections get this upload's budget
+            var look = eye.getLookAngle();
+            sorted.sort(Comparator.<Map.Entry<Long, Mesh>>comparingInt(e ->
+                    (int) Math.sqrt(sq(SectionPos.x(e.getKey()) - cx) + sq(SectionPos.z(e.getKey()) - cz)))
+                    .thenComparing(e -> (SectionPos.x(e.getKey()) - cx) * look.x + (SectionPos.z(e.getKey()) - cz) * look.z < 0)
+                    .thenComparing(byDistance));
+        } else sorted.sort(byDistance);
         // about 500 MB with the acceleration structures; from 16 chunks the player has asked for more, about 850 MB
         int limit = radius >= 16 ? 5_000_000 : 3_000_000;
         // New and reshaped sections wait their turn, nearest first; a reshaped one keeps its old mesh until then,
         // since data must match the shape the native side holds. Changes close by never wait.
         // Only what fits under the limit waits: past it, asking for another upload would never end.
         // shortcut: one capped build still lands in a single frame; spreading it needs native-side staging
-        int cap = hasScene ? NEW_QUADS : Integer.MAX_VALUE;
+        int cap = !hasScene ? Integer.MAX_VALUE : Config.on("gentleUploads") ? NEW_QUADS / 2 : NEW_QUADS;
         int added = 0, total = 0;
         float deferred = Float.MAX_VALUE; // blocks to the nearest section left for later: nothing is promised past it
         List<Map.Entry<Long, Mesh>> chosen = new ArrayList<>(sorted.size());

@@ -74,12 +74,6 @@ final class Config {
                 "Ray tracing replaces vanilla light on nearby solid terrain. Needs coloured lights, bounce light and sun shadows.");
         choice("preset", "Preset", 0, "Your own settings are kept: choose Custom to get them back.",
                 "Custom", "Low", "Medium", "High", "Ultra");
-        toggle("adaptive", "Adaptive mode", false,
-                "Lowers quality when CPU, GPU or memory are strained; water, weather, sky and clouds stay on. Off: you control everything.");
-        toggle("autoQuality", "Automatic quality", false, "Lowers clouds, fog, rays and bounces to hold the frame rate. Never turns anything on.");
-        slider("targetFps", "Frame rate to hold", 30, 120, 60, " fps", "Used by Automatic quality.");
-        toggle("autoScale", "Lower ray resolution in large windows", true, "Above about 1440p, trace one step coarser. Softer effects, faster fullscreen.");
-        choice("renderScale", "Ray resolution", 2, "Quarter is about 3x faster than Half; reflections are softer.", "Full", "Half", "Quarter");
         toggle("distanceSync", "Match render distance", false,
                 "Ray tracing distance follows MetalRender's render distance. Moving the distance slider turns this off.");
         slider("distance", "Ray tracing distance", 2, 100, 3, " chunks", "Up to your render distance. High values cost a lot of memory and speed.");
@@ -95,6 +89,24 @@ final class Config {
         slider("emFrameMs", "Slow frame time", 25, 200, 60, " ms", "Average frame time that counts as overload.");
         slider("emSustain", "Trigger after", 2, 30, 5, " s", "");
         slider("emRecover", "Recover after", 10, 300, 30, " s", "Automatic only. A quick relapse keeps it on.");
+
+        section = "Optimization";
+        toggle("frameGen", "Frame interpolation", false,
+                "Shows an in-between frame before each real one, only while the game is below half the screen's refresh rate (30 FPS at 60 Hz). Syncs to the display while it runs; adds a little delay.");
+        toggle("mfxDenoise", "MetalFX denoiser", false,
+                "Experimental: Apple's denoiser cleans bounce and lamp light. Uses more GPU.");
+        choice("renderScale", "Ray resolution", 2, "Quarter is about 3x faster than Half; reflections are softer.", "Full", "Half", "Quarter");
+        toggle("autoScale", "Lower ray resolution in large windows", true, "Above about 1440p, trace one step coarser. Softer effects, faster fullscreen.");
+        toggle("adaptive", "Adaptive mode", false,
+                "Lowers quality when CPU, GPU or memory are strained; water, weather, sky and clouds stay on. Off: you control everything.");
+        toggle("autoQuality", "Automatic quality", false, "Lowers clouds, fog, rays and bounces to hold the frame rate. Never turns anything on.");
+        slider("targetFps", "Frame rate to hold", 30, 120, 60, " fps", "Used by Automatic quality.");
+        toggle("restLight", "Rest settled light", false, "Experimental. Traces settled light less often until a nearby block, lamp or the sky changes. New light may show later.");
+        toggle("gentleUploads", "Smaller scene uploads", false,
+                "Sends half as much new terrain to the graphics card at once: smaller stutters while flying, but new land appears later.");
+        toggle("viewFirst", "Load what you see first", false,
+                "When new terrain has to wait, what is in front of you goes first. Nothing is removed from shadows or reflections.");
+        toggle("fluidLod", "Fewer droplets far away", true, "Fewer droplets for splashes further away.");
 
         section = "Sky";
         toggle("atmosphere", "Realistic sky", true, "Physically based air: sunsets, twilight, haze. Off shows Minecraft's sky.");
@@ -144,7 +156,6 @@ final class Config {
         toggle("giOn", "Global illumination", true, "Light that bounces between blocks.");
         slider("lightBounces", "Light bounces", 0, 6, 1, "", "0 keeps only ambient occlusion, 1 stops after one bounce. From 2 on light keeps bouncing, at the same cost.");
         slider("rays", "Rays per pixel", 1, 10, 1, "", "Less noise, slower. Settled parts of the picture need only one.");
-        toggle("restLight", "Rest settled light", false, "Experimental. Traces settled light less often until a nearby block, lamp or the sky changes. New light may show later.");
         slider("gi", "Bounce light strength", 0, 300, 100, "%", "");
         slider("sky", "Sky light strength", 0, 200, 40, "%", "");
         slider("emissive", "Glowing block strength", 0, 300, 100, "%", "Torches, lava, glowstone and so on.");
@@ -163,8 +174,6 @@ final class Config {
         choice("shadows", "Sun shadows", 2, "Shadow map is faster, ray traced is sharper.", "Off", "Shadow map", "Ray traced");
         slider("shadowStrength", "Shadow strength", 0, 100, 45, "%", "");
         toggle("dynamicSun", "Time-of-day shadows", true, "Off keeps the sun or moon overhead.");
-        toggle("mfxDenoise", "MetalFX denoiser", false,
-                "Experimental: Apple's denoiser cleans bounce and lamp light. Uses more GPU.");
         choice("sunRes", "Shadow resolution", 0, "Sun shadows on a finer grid than the other rays: crisper edges, slower. Ray traced mode only.",
                 "Same as rays", "Half", "Full");
         choice("shadowQuality", "Shadow quality", 1, "Rays across the sun's disc for soft edges (ray traced mode).",
@@ -202,7 +211,6 @@ final class Config {
         choice("splashStyle", "Splash style", 0, "Droplets, one connected ring of fluid that rises and falls back, or both.",
                 "Droplets", "Ring", "Both");
         slider("fluidParticles", "Maximum particles", 128, 8192, 3000, "", "Used by Custom quality only.");
-        toggle("fluidLod", "Distance-based quality", true, "Fewer droplets for splashes further away.");
         slider("fluidMass", "Object mass", 25, 400, 100, "%", "Masses are estimates from type, size and material.");
 
         section = "Water impacts";
@@ -233,8 +241,6 @@ final class Config {
         toggle("antiAlias", "Anti-aliasing", true, "Smooths jagged edges.");
         choice("aaMode", "Anti-aliasing mode", 0, "TAA also calms shimmer. FXAA is cheaper and keeps no history.",
                 "FXAA", "TAA");
-        toggle("frameGen", "Frame interpolation", false,
-                "Shows an in-between frame before each real one, only while the game is below half the screen's refresh rate (30 FPS at 60 Hz). Syncs to the display while it runs; adds a little delay.");
         choice("tonemap", "Tone mapping", 0, "Soft only rolls off highlights. ACES adds film contrast.", "Off", "Soft", "ACES");
         slider("exposure", "Exposure", 25, 200, 100, "%", "");
         slider("saturation", "Saturation", 0, 200, 100, "%", "");
