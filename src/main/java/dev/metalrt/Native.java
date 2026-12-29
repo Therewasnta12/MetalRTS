@@ -27,6 +27,9 @@ final class Native {
      */
     static native long splitQuads(int[] interleaved, int quads, int[] positions, int[] data);
 
+    /** Sixteen leaf hole masks of eight ints each; see Cutout.leaf. */
+    static native void setHoles(ByteBuffer masks);
+
     /** Fluid impacts for the next frames; see struct Fluids in rt.metal. */
     static native void setFluids(ByteBuffer data, int bytes);
 

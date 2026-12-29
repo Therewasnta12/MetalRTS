@@ -130,7 +130,7 @@ final class SceneMesher {
     /** What a block state is made of. The same for every block of that state, and slow to find out from its name. */
     private record Look(String name, boolean glass, boolean ice, boolean leaves, boolean cube, int light, int color,
             int props, int waterProps, boolean plant, float[] shape, int[] faces) {
-        static Look of(ClientLevel level, BlockState state, BlockPos pos) {
+        static Look of(ClientLevel level, BlockState state, BlockPos pos, boolean gaps) {
             String name = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
             int light = state.getLightEmission();
             // glass is meshed for reflections and coloured shadows: every other ray passes through it
@@ -156,6 +156,8 @@ final class SceneMesher {
                     // larger cells close the small holes of these
                     || name.endsWith("grate") || name.equals("mangrove_roots") ? 1 : 2,
                     plant, shape, faces);
+            int props = Materials.props(name, false, light);
+            if (leaves && gaps) props = props & ~255 | holes(state); // leaves have no use for their roughness
             float[] corners = new float[shape.size() * 12];
             for (int i = 0; i < shape.size(); i++) System.arraycopy(shape.get(i), 0, corners, i * 12, 12);
             return new Look(name, glass, ice, leaves,
@@ -163,8 +165,19 @@ final class SceneMesher {
                     // stained panes have no map colour, and read as clear glass without their dye
                     Materials.color(name, glass && block instanceof BeaconBeamBlock dyed
                             ? dyed.getColor().getTextureDiffuseColor() : state.getMapColor(level, pos).col, light),
-                    Materials.props(name, false, light), Materials.props(name, true, light), plant,
+                    props, Materials.props(name, true, light), plant,
                     modelled && corners.length > 0 ? corners : null, faces.stream().mapToInt(Integer::intValue).toArray());
+        }
+
+        /** The hole mask of a leaf block: all its faces wear the same texture. */
+        private static int holes(BlockState state) {
+            List<BlockStateModelPart> parts = new ArrayList<>();
+            Minecraft.getInstance().getModelManager().getBlockStateModelSet().get(state)
+                    .collectParts(RandomSource.create(42), parts);
+            for (BlockStateModelPart part : parts)
+                for (Direction side : DIRECTIONS)
+                    for (BakedQuad q : part.getQuads(side)) return Cutout.leaf(q);
+            return 0;
         }
 
         /** Cut-out rectangles of the baked model. both: front and back of a flat plant are one surface to a ray. */
@@ -198,7 +211,7 @@ final class SceneMesher {
         else stale.add(key);
     }
     private int radius, ticks;
-    private boolean dirty, farDirty, pack, urgent;
+    private boolean dirty, farDirty, pack, gaps, urgent;
     private int lastUpload;
     boolean relit; // a nearby change went up: the renderer drops most of its lighting history, then clears this
     private final int[] versions = new int[1];
@@ -219,9 +232,15 @@ final class SceneMesher {
         return ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder());
     }
 
+    /** Not where the game itself draws leaves solid. */
+    private static boolean leafGaps() {
+        return Config.on("leafGaps") && Minecraft.getInstance().options.cutoutLeaves().get();
+    }
+
     void tick(ClientLevel world, BlockPos player) {
-        if (world != level || radius != wantedRadius() || pack != Config.on("pbrPack")) {
+        if (world != level || radius != wantedRadius() || pack != Config.on("pbrPack") || gaps != leafGaps()) {
             pack = Config.on("pbrPack");  // materials are baked into the meshes
+            gaps = leafGaps();
             level = world;
             radius = wantedRadius();
             offsets = offsets(radius);
@@ -389,7 +408,7 @@ final class SceneMesher {
         BlockPos corner = new BlockPos(sx << 4, sy << 4, sz << 4);
         // looks come from names, models and textures, none of them safe off this thread
         section.getStates().getAll(state -> {
-            if (!state.isAir() && !looks.containsKey(state)) looks.put(state, Look.of(level, state, corner));
+            if (!state.isAir() && !looks.containsKey(state)) looks.put(state, Look.of(level, state, corner, gaps));
         });
         for (int z = 0; z < 3; z++)
             for (int x = 0; x < 3; x++)

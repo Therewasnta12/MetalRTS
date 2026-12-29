@@ -114,6 +114,8 @@ static id<MTLRenderPipelineState> gDropPipe, gCrownPipe, gRingPipe;
 static const NSUInteger kFluidsAt = 3072, kFluidsMax = 32 + 16 * 80;  // in the constants buffer
 static const NSUInteger kGlassAt = 4608, kGlassMax = 64;  // glassOnScreen: how many, then a float4 each
 static_assert(kFluidsAt + kFluidsMax <= kGlassAt, "fluid and glass data overlap");
+static const NSUInteger kHolesAt = kGlassAt + 16 * (kGlassMax + 1), kHolesBytes = 16 * 32;  // leaf hole masks
+static uint8_t gHoles[kHolesBytes];
 static std::vector<float> gEntityVerts;  // posed entity quads, replaced every frame
 
 // gLight/gRefl: slots 0 and 1 are history, slot 2 is the raw trace
@@ -222,7 +224,7 @@ static NSString *setup(id<MTLDevice> device) {
     for (Frame &f : gFrames) {
         f.allocator = [device newCommandAllocator];
         f.cb = [device newCommandBuffer];
-        f.constants = [device newBufferWithLength:kGlassAt + 16 * (kGlassMax + 1) options:MTLResourceStorageModeShared];
+        f.constants = [device newBufferWithLength:kHolesAt + kHolesBytes options:MTLResourceStorageModeShared];
         f.resident = [device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&err];
         if (!f.allocator || !f.cb || !f.constants || !f.resident) return @"could not create Metal 4 objects";
         for (int i = 0; i < 6; i++) ((int *)((char *)f.constants.contents + 1024))[i * 4] = kConstants[i];
@@ -877,6 +879,10 @@ extern "C" JNIEXPORT void JNICALL JNI(setLights)(JNIEnv *env, jclass, jobject li
     gLights.assign(v, v + (size_t)count * 8);
 }
 
+extern "C" JNIEXPORT void JNICALL JNI(setHoles)(JNIEnv *env, jclass, jobject masks) {
+    memcpy(gHoles, env->GetDirectBufferAddress(masks), kHolesBytes);
+}
+
 extern "C" JNIEXPORT void JNICALL JNI(setFluids)(JNIEnv *env, jclass, jobject data, jint bytes) {
     float *v = (float *)env->GetDirectBufferAddress(data);
     gFluids.assign(v, v + MIN((size_t)bytes, (size_t)kFluidsMax) / 4);
@@ -1293,6 +1299,7 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         memcpy((char *)f.constants.contents + CINE_AT, k, sizeof(k));
         gFluids.resize(kFluidsMax / 4);
         memcpy((char *)f.constants.contents + kFluidsAt, gFluids.data(), kFluidsMax);
+        memcpy((char *)f.constants.contents + kHolesAt, gHoles, kHolesBytes);
         gWidth = color.width;
         gHeight = color.height;
 
@@ -1354,6 +1361,7 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         [gTable setAddress:lights.gpuAddress atIndex:7];
         [gTable setAddress:f.constants.gpuAddress + CINE_AT atIndex:8];
         [gTable setAddress:f.constants.gpuAddress + kFluidsAt atIndex:9];
+        [gTable setAddress:f.constants.gpuAddress + kHolesAt atIndex:12];
 
         stamp(enc, f, "start");
         copy(enc, @[ color, depth ], @[ gColor, gDepth ]);

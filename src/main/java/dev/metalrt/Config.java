@@ -127,6 +127,7 @@ final class Config {
                 "Low", "Medium", "High");
         toggle("softShadows", "Soft shadows", true, "Edges blur with distance, as from the real sun. Off is sharp and faster.");
         slider("sunSize", "Shadow softness", 0, 1000, 100, "%", "100% is the real sun's apparent size. 0 is razor sharp.");
+        toggle("leafGaps", "Light through leaves", true, "Sun and lamp light pass the gaps in leaf textures. Off is faster in forests.");
         choice("shadowRes", "Shadow map size", 1, "Only used by the shadow map mode.", "1024", "2048", "4096");
 
         section = "Reflections and PBR";

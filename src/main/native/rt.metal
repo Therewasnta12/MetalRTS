@@ -149,6 +149,7 @@ struct Cell {
 struct Scene {
     instance_acceleration_structure accel;
     const device Quad* quads;
+    constant uint* holes;  // 16 x 16 leaf hole masks, a bit per texel; null: this pass sees leaves solid
 };
 
 struct Hit {
@@ -167,19 +168,45 @@ constant float3 FACE_N[6] = {float3(0, -1, 0), float3(0, 1, 0), float3(0, 0, -1)
 // Quads are sorted into structures by kind, so a ray skips water or glass without ever touching it.
 constant uint SOLID = 1, GLASS = 2, WATER = 4;
 
+// the hole mask of a leaf cube's face, kept where others have roughness; 0: none
+static uint holeMask(uint props) {
+    uint flags = props >> 24, mask = props & 255;
+    return (flags & 16) && ((flags >> 1) & 7) < 6 && mask <= 16 ? mask : 0;
+}
+
+// whether p on a leaf face lies in a gap of its texture, mapped as vanilla maps a full cube
+static bool inHole(Scene s, uint props, float3 p) {
+    uint mask = holeMask(props), face = (props >> 25) & 7;
+    if (!s.holes || !mask) return false;
+    float3 f = fract(p), g = 1 - f;
+    float2 uv = face == 0 ? float2(f.x, g.z) : face == 1 ? f.xz : face == 2 ? float2(g.x, g.y)
+              : face == 3 ? float2(f.x, g.y) : face == 4 ? float2(f.z, g.y) : float2(g.z, g.y);
+    uint2 t = min(uint2(uv * 16), 15u);
+    return s.holes[(mask - 1) * 8 + t.y / 2] >> (t.y % 2 * 16 + t.x) & 1;
+}
+
 static Hit trace(Scene s, float3 o, float3 d, float maxT, uint mask) {
     Hit h = {};
     h.t = maxT;
     intersector<triangle_data, instancing> it;
     it.assume_geometry_type(geometry_type::triangle);
     it.force_opacity(forced_opacity::opaque);
-    auto r = it.intersect(ray(o, d, 0.001, maxT), s.accel, mask);
-    if (r.type == intersection_type::none) return h;
-    Quad q = s.quads[r.user_instance_id + r.primitive_id / 2];
+    float from = 0.001, t;
+    Quad q;
+    for (int i = 0;; i++) {
+        auto r = it.intersect(ray(o, d, from, maxT), s.accel, mask);
+        if (r.type == intersection_type::none) return h;
+        q = s.quads[r.user_instance_id + r.primitive_id / 2];
+        t = r.distance;
+        // shortcut: six gaps deep, then the leaf counts as solid. Faces inside a canopy are not meshed, so a thick
+        // one passes more light than its blocks would one by one
+        if (i == 6 || !inHole(s, q.props, o + d * t)) break;
+        from = t + 0.001;
+    }
     float4 m = unpack_unorm4x8_to_float(q.props);
     uint flags = q.props >> 24;
     h.hit = true;
-    h.t = r.distance;
+    h.t = t;
     h.face = (flags >> 1) & 7;
     h.plant = h.face == 6;
     if (h.plant) h.face = 1;
@@ -194,6 +221,7 @@ static Hit trace(Scene s, float3 o, float3 d, float maxT, uint mask) {
     h.glass = (flags & 32) != 0;
     h.ice = (flags & 64) != 0;
     h.listed = (flags & 128) != 0;
+    if (h.leaves && !h.plant) h.rough = 0.9;  // its byte holds the hole mask
     if (h.water) {  // the mesher stores the slope where other blocks have these two
         float2 slope = (m.xy * 255 - 127) / 127;
         h.rough = 0.03;
@@ -221,7 +249,11 @@ static bool clearPath(Scene s, float3 o, float3 d, float maxT) {
     it.assume_geometry_type(geometry_type::triangle);
     it.force_opacity(forced_opacity::opaque);
     it.accept_any_intersection(true);
-    return it.intersect(ray(o, d, 0.001, maxT), s.accel, SOLID).type == intersection_type::none;
+    auto r = it.intersect(ray(o, d, 0.001, maxT), s.accel, SOLID);
+    if (r.type == intersection_type::none) return true;
+    // only a leaf may let it through after all, and any hit is not the nearest: walk the ray again
+    if (!s.holes || !holeMask(s.quads[r.user_instance_id + r.primitive_id / 2].props)) return false;
+    return !trace(s, o, d, maxT, SOLID).hit;
 }
 
 // What is left of each colour after the glass between o and o + d * maxT. A pane or block shows the ray two faces,
@@ -765,10 +797,10 @@ static float caustic(float2 p, float t) {
 static float3 finite(float3 v) { return select(v, float3(0), isnan(v) || isinf(v)); }
 
 kernel void shadowMapKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration_structure accel [[buffer(1)]],
-                            const device Quad* quads [[buffer(3)]],
+                            const device Quad* quads [[buffer(3)]], constant uint* holes [[buffer(12)]],
                             texture2d<float, access::write> map [[texture(0)]],
                             uint2 id [[thread_position_in_grid]]) {
-    Scene s = {accel, quads};
+    Scene s = {accel, quads, holes};
     float3 x, y;
     sunBasis(u.sunDir.xyz, x, y);
     float2 q = ((float2(id) + 0.5) / float2(map.get_width(), map.get_height()) * 2 - 1) * u.p6.w;
@@ -946,7 +978,7 @@ static float sunSeen(constant Uniforms& u, Scene s, primitive_acceleration_struc
 }
 
 kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration_structure accel [[buffer(1)]],
-                        const device Quad* quads [[buffer(3)]],
+                        const device Quad* quads [[buffer(3)]], constant uint* holes [[buffer(12)]],
                         depth2d<float, access::read> depthTex [[texture(0)]],
                         texture2d<float, access::read> smap [[texture(1)]],
                         texture2d<float, access::write> outLight [[texture(2)]],  // gi rgb, ao; ao -1: no new light
@@ -962,7 +994,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
                         constant Cine& cine [[buffer(8)]], texture2d<float, access::sample> skyMap [[texture(10)]],
                         texture2d<float, access::read> roof [[texture(11)]],
                         uint2 id [[thread_position_in_grid]]) {
-    Scene s = {accel, quads};
+    Scene s = {accel, quads, holes};
     Bound b = {u, s, entities, cells, lamps, cine, skyMap};
     float2 size = float2(outLight.get_width(), outLight.get_height());
     float2 dsize = float2(depthTex.get_width(), depthTex.get_height());
@@ -1267,11 +1299,11 @@ struct GlassRects { uint count, pad[3]; float4 at[64]; };  // filled by glassOnS
 // Sun visibility on its own grid, finer than the other rays: nothing filters or stretches it, so edges stay crisp.
 // shortcut: the trace pass still casts its own sun rays for stained glass and as the coarse value; drop them if they cost
 kernel void sunKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration_structure accel [[buffer(1)]],
-                      const device Quad* quads [[buffer(3)]], primitive_acceleration_structure entities [[buffer(4)]],
+                      const device Quad* quads [[buffer(3)]], constant uint* holes [[buffer(12)]], primitive_acceleration_structure entities [[buffer(4)]],
                       constant Cine& cine [[buffer(8)]], depth2d<float, access::read> depthTex [[texture(0)]],
                       texture2d<float, access::read> roof [[texture(1)]], texture2d<float, access::write> out [[texture(2)]],
                       uint2 id [[thread_position_in_grid]]) {
-    Scene s = {accel, quads};
+    Scene s = {accel, quads, holes};
     float2 uv = (float2(id) + 0.5) / float2(out.get_width(), out.get_height());
     int2 c = int2(uv * float2(depthTex.get_width(), depthTex.get_height()));
     float d = depthTex.read(uint2(c));
@@ -1335,7 +1367,7 @@ kernel void reflectClearKernel(texture2d<float, access::write> geom [[texture(0)
 // Up to one GGX ray per pixel, at twice the lighting resolution, given out by how much of it the eye will see.
 // Writes the light seen, without Fresnel, and 1; pixels without a ray write 0 there and live off their neighbours.
 kernel void reflectKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration_structure accel [[buffer(1)]],
-                          const device Quad* quads [[buffer(3)]],
+                          const device Quad* quads [[buffer(3)]], constant uint* holes [[buffer(12)]],
                           depth2d<float, access::read> depthTex [[texture(0)]],
                           texture2d<float, access::read> color [[texture(1)]],
                           texture2d<float, access::sample> field [[texture(2)]],
@@ -1355,7 +1387,7 @@ kernel void reflectKernel(constant Uniforms& u [[buffer(0)]], instance_accelerat
                           uint2 local [[thread_position_in_threadgroup]]) {
     uint2 id = tileAt(tiles, group.x) + local;
     if (id.x >= outSpec.get_width() || id.y >= outSpec.get_height()) return;
-    Scene s = {accel, quads};
+    Scene s = {accel, quads, holes};
     Bound b = {u, s, entities, cells, lamps, cine, skyMap};
     uint seed = hash(id.x + hash(id.y + hash(uint(u.camOff.w))));
     // the lighting pass keeps most of these faces current
