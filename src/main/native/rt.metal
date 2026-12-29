@@ -35,6 +35,7 @@ struct Uniforms {
     float4 ambient;
     float4 p12;         // share of frames settled light rests, glass reflections, water absorption, reflections are averaged over frames
     float4 p13;         // x 1 = MetalFX denoises bounce and lamp light, y 1 = exclusive lighting, z 1 = realistic lamp falloff, w 1 = the dimension has sky light
+    float4 glassLo, glassHi;  // box around all the glass in the scene, mesh space
 };
 
 // Sky, weather and camera effects; mirrors MetalRT.fillCine
@@ -160,6 +161,7 @@ struct Hit {
     float rough, metal, emit;
     bool water, leaves, glass, ice, listed, plant;
     uint face, lightmap;
+    uint churn;  // water: neighbours a fall comes down in
 };
 
 constant float3 FACE_N[6] = {float3(0, -1, 0), float3(0, 1, 0), float3(0, 0, -1),
@@ -184,6 +186,8 @@ static bool inHole(Scene s, uint props, float3 p) {
     uint2 t = min(uint2(uv * 16), 15u);
     return s.holes[(mask - 1) * 8 + t.y / 2] >> (t.y % 2 * 16 + t.x) & 1;
 }
+
+static bool lavaColor(float3 albedo) { return all(abs(albedo - float3(1, 0.345, 0.031)) < 0.02); }  // from Materials
 
 static Hit trace(Scene s, float3 o, float3 d, float maxT, uint mask) {
     Hit h = {};
@@ -222,11 +226,16 @@ static Hit trace(Scene s, float3 o, float3 d, float maxT, uint mask) {
     h.ice = (flags & 64) != 0;
     h.listed = (flags & 128) != 0;
     if (h.leaves && !h.plant) h.rough = 0.9;  // its byte holds the hole mask
-    if (h.water) {  // the mesher stores the slope where other blocks have these two
+    bool lava = !h.water && h.emit > 0 && lavaColor(h.albedo);
+    if (h.water || lava) {  // the mesher stores the slope where other blocks have these two
         float2 slope = (m.xy * 255 - 127) / 127;
-        h.rough = 0.03;
-        h.metal = 0.02;
+        h.rough = lava ? 0.9 : 0.03;
+        h.metal = lava ? 0.04 : 0.02;
         if (h.face == 1) h.n = normalize(float3(-slope.x, 1, -slope.y));
+    }
+    if (h.water) {
+        h.churn = uint(m.z * 255 + 0.5);
+        h.emit = 0;
     }
     return h;
 }
@@ -256,11 +265,20 @@ static bool clearPath(Scene s, float3 o, float3 d, float maxT) {
     return !trace(s, o, d, maxT, SOLID).hit;
 }
 
+// whether the segment from o to o + d * maxT meets the box; near-zero directions are nudged, fast math has no infinities
+static bool meetsBox(float3 lo, float3 hi, float3 o, float3 d, float maxT) {
+    float3 inv = 1 / select(d, copysign(float3(1e-8), d), abs(d) < 1e-8);
+    float3 a = (lo - o) * inv, b = (hi - o) * inv, near = min(a, b), far = max(a, b);
+    return max(max3(near.x, near.y, near.z), 0.0) <= min(min3(far.x, far.y, far.z), maxT);
+}
+
 // What is left of each colour after the glass between o and o + d * maxT. A pane or block shows the ray two faces,
 // each passing the square root of its colour, more of it lost on a slant. Clear glass is white and keeps it all.
-static float3 glassTint(Scene s, float hasGlass, float3 o, float3 d, float maxT) {
+static float3 glassTint(Scene s, constant Uniforms& u, float3 o, float3 d, float maxT) {
     float3 kept = 1;
-    for (int i = 0; i < 4 && hasGlass > 0.5 && maxT > 0.002; i++) {  // shortcut: two panes deep; more if it shows
+    for (int i = 0; i < 4 && u.p8.w > 0.5 && maxT > 0.002; i++) {  // shortcut: two panes deep; more if it shows
+        // shortcut: one box for all glass; panes scattered all over the scene make it cover everything
+        if (!meetsBox(u.glassLo.xyz, u.glassHi.xyz, o, d, maxT)) break;
         Hit h = trace(s, o, d, maxT, GLASS);
         if (!h.hit) break;
         kept *= pow(mix(float3(1), h.albedo, 0.9), 0.5 / max(abs(dot(d, h.n)), 0.35));
@@ -405,31 +423,39 @@ static bool sunUp(constant Uniforms& u) { return u.sunColor.w > 0.5; }
 static float4 sunArriving(Bound b, float3 p, float3 n) {
     float facing = dot(n, b.u.sunDir.xyz);
     if (!sunUp(b.u) || facing <= 0 || !clearPath(b.s, p, b.u.sunDir.xyz, 256)) return 0;
-    float3 kept = glassTint(b.s, b.u.p8.w, p, b.u.sunDir.xyz, 256);
+    float3 kept = glassTint(b.s, b.u, p, b.u.sunDir.xyz, 256);
     return coloured(kept) ? float4(b.u.sunColor.rgb * kept * facing, 0) : float4(0, 0, 0, 1);
 }
 
 static float sunAt(Bound b, float3 p, float3 n) { return sunArriving(b, p, n).a; }
 
+// What one source gives a surface, before shadows.
+static float3 lampGives(Lamp l, float3 p, float3 n, bool flat_, bool body, bool real) {
+    float3 to = l.pos.xyz - p;
+    float d2 = length_squared(to), range2 = l.pos.w * l.pos.w;
+    if (d2 >= range2) return 0;
+    float window = 1 - d2 * d2 / (range2 * range2);
+    // bodies get no traced bounce light, so their sides turned a little away keep a soft fill
+    float wrap = body ? 0.8 : 0.15;
+    float facing = flat_ ? 0.7 : saturate((dot(n, to) / sqrt(max(d2, 1e-4)) + wrap) / (1 + wrap));
+    // a carried source sits inside its carrier, whose surface would otherwise face away from its own torch
+    if (l.col.w > 0.5 && d2 < 1) facing = max(facing, 0.7);
+    // real: closer to the inverse square of a small flame, brighter near it and dimmer far off
+    float fall = real ? 2.4 / (1 + d2 * 0.2) : 1.6 / (1 + d2 * 0.1);
+    return l.col.rgb * (facing * window * window * fall);
+}
+
 // Direct light from the list. Each sample picks one source in proportion to what it would give here (weighted
 // reservoir), then checks it with one shadow ray, so the cost stays the same for 1 source or 256.
-// flat_: foliage and entities, lit from any side. seen: the share of the sources tried that nothing hid.
-static float3 lampLight(Bound b, float3 p, float3 n, bool flat_, int samples, thread uint& seed, thread float& seen) {
+// flat_: foliage, lit from any side. body: an entity or item. seen: the share of the sources tried that nothing hid.
+static float3 lampLight(Bound b, float3 p, float3 n, bool flat_, int samples, thread uint& seed, thread float& seen, bool body = false) {
     int count = int(b.u.p11.x);
     samples = min(samples, 4);
     int pick[4] = {-1, -1, -1, -1};
     float3 light[4];
     float total = 0, weight[4];
     for (int i = 0; i < count; i++) {
-        float4 at = b.lamps[i].pos;
-        float3 to = at.xyz - p;
-        float d2 = length_squared(to), range2 = at.w * at.w;
-        if (d2 >= range2) continue;
-        float window = 1 - d2 * d2 / (range2 * range2);
-        float facing = flat_ ? 0.7 : saturate((dot(n, to) / sqrt(max(d2, 1e-4)) + 0.15) / 1.15);
-        // realistic: closer to the inverse square of a small flame, brighter near it and dimmer far off
-        float fall = b.u.p13.z > 0.5 ? 2.4 / (1 + d2 * 0.2) : 1.6 / (1 + d2 * 0.1);
-        float3 c = b.lamps[i].col.rgb * (facing * window * window * fall);
+        float3 c = lampGives(b.lamps[i], p, n, flat_, body, b.u.p13.z > 0.5);
         float w = max3(c.x, c.y, c.z);
         if (w < 0.004) continue;
         total += w;
@@ -462,8 +488,9 @@ static float3 lampLight(Bound b, float3 p, float3 n, bool flat_, int samples, th
         h.t += gone;
         if (h.hit && !(h.emit > 0 && d - h.t < 4)) continue;  // a source cluster does not block itself (cells are 4 wide)
         // carried lights sit inside their carrier, so only blocks shadow them
-        if (l.col.w < 0.5 && d > 0.8 && hitsEntity(b.entities, p, dir, d - 0.6)) continue;
-        sum += light[k] * (total / weight[k]) * glassTint(b.s, b.u.p8.w, p, dir, d);
+        // that fill must not be shut out by the body itself, so only sources a body faces are blocked by entities
+        if (l.col.w < 0.5 && d > 0.8 && !(body && dot(n, dir) < 0.3) && hitsEntity(b.entities, p, dir, d - 0.6)) continue;
+        sum += light[k] * (total / weight[k]) * glassTint(b.s, b.u, p, dir, d);
         open++;
     }
     seen = tried ? float(open) / tried : 1;
@@ -486,7 +513,7 @@ static float4 gather(Bound b, float3 p, float3 n, float open, thread uint& seed)
     if (b.u.p0.x > 1) {
         float3 rd = cosineDir(n, float2(rnd(seed), rnd(seed)));
         Hit h = trace(b.s, p, rd, 32, SOLID);
-        float3 kept = glassTint(b.s, b.u.p8.w, p, rd, h.hit ? h.t : 32);
+        float3 kept = glassTint(b.s, b.u, p, rd, h.hit ? h.t : 32);
         if (!h.hit) got.rgb += sky(b.u, b.cine, b.skyMap, rd) * kept * open;
         else {
             float3 q = p + rd * h.t;
@@ -589,6 +616,64 @@ static float waveHeight(float2 p, float t, float dist, int layers, thread float&
     }
     crash = smoothstep(0.55, 0.95, big[0]) * smoothstep(0.55, 0.95, big[1]);
     return h + 0.3 * crash;
+}
+
+// Noise carried downhill, driven by the surface's height: neighbouring quads share their corners, so it has no seams
+// on slopes or round corners, where anything built on a quad's own slope would break at every edge. cells are
+// (down the flow, across it) per 512 blocks; a flowing fluid drops about a block in six to nine.
+static float downhill(float2 p, float height, int2 cells, float t, float speed) {
+    float along = height * 6 + t * speed;
+    float two = vnoise(float2(along, p.x + p.y), cells, 0) + vnoise(float2(along + 37, p.x - p.y), cells, 0);
+    return saturate((two - 1) * 0.7 + 0.5);
+}
+
+// 1 at the edge of a block a fall comes down in, 0 a block away. mask: the 8 blocks around, in the mesher's order.
+static float nearFall(float2 in, uint mask) {
+    constexpr float2 cell[8] = {float2(-1, 0), float2(1, 0), float2(0, -1), float2(0, 1),
+                                float2(-1, -1), float2(1, -1), float2(-1, 1), float2(1, 1)};
+    float near = 0;
+    for (; mask; mask &= mask - 1) {
+        float2 o = cell[ctz(mask)];
+        near = max(near, 1 - length(max(max(o - in, in - o - 1), 0.0)));
+    }
+    return near;
+}
+
+// How much a fluid top is running, from its height in the block: a source stands 8/9 high and the first flowing
+// level below it. Height is shared between neighbouring quads, so unlike a quad's slope this has no edges.
+static float running(float height) { return saturate(abs(fract(height) - 8.0 / 9) * 4.5); }
+
+// Streaks falling down an upright face. at: along the face and world height; speed in blocks a second.
+static float fallNoise(float2 at, int2 cells, float t, float speed) {
+    return vnoise(at, cells, float2(0, speed * t * cells.y / 512));
+}
+
+// Heat of a lava surface, 0 cold crust to 1 fresh melt: dark plates drifting apart along winding bright cracks.
+static float lavaHeat(float3 p, float2 world, float height, float3 n, float t, float dist) {
+    bool upright = abs(n.y) < 0.5;
+    float2 warp = float2(vnoise(world, int2(131, 137), float2(t * 0.011, t * 0.007)),
+                         vnoise(world.yx, int2(149, 127), float2(-t * 0.008, t * 0.012))) - 0.5;
+    float seam, patch;
+    if (upright) {
+        float2 at = float2(world.x + world.y + warp.x, height + warp.y * 0.5);
+        seam = fallNoise(at, int2(761, 307), t, 0.55);
+        patch = fallNoise(at, int2(269, 113), t, 0.4);
+    } else {
+        float2 at = world + warp * 1.6;
+        float run = running(height);
+        // only what shows is computed: nearly every pixel is wholly still or wholly running
+        patch = run < 1 ? vnoise(at, int2(131, 139), float2(-0.015, 0.022) * t * float2(131, 139) / 512) : 0.0;
+        if (run > 0) patch = mix(patch, vnoise(float2(height * 6 + t * 0.25, at.x + at.y), int2(113, 149), 0), run);
+        // bent once more by the patches, so the cracks do not follow the noise's square lattice
+        float2 bent = at + float2(patch - 0.5, 0.5 - patch) * 2.2;
+        seam = run < 1 ? vnoise(bent, int2(373, 359), float2(0.03, 0.017) * t * float2(373, 359) / 512) : 0.0;
+        if (run > 0) seam = mix(seam, downhill(bent, height, int2(307, 353), t, 0.35), run);
+    }
+    float crack = pow(saturate(1 - abs(seam * 2 - 1) * 1.6), 3.0);
+    crack = mix(0.22, crack, saturate(1.5 - dist / 48));  // far lines would only shimmer
+    float melt = smoothstep(0.62, 0.85, patch);  // open pools
+    float breath = 0.9 + 0.1 * sin(t * 0.8 + patch * 19);
+    return saturate((0.16 + crack * (0.35 + 0.7 * patch) + melt * 0.45 + (upright ? 0.2 : running(height) * 0.08)) * breath);
 }
 
 // One thing that hit a fluid. Everything it causes is a function of its age, so nothing is simulated or stored.
@@ -703,7 +788,6 @@ static float3 molten(float heat) {
                float3(1.0, 0.80, 0.32), smoothstep(0.4, 1.0, heat));
 }
 
-static bool lavaColor(float3 albedo) { return all(abs(albedo - float3(1, 0.345, 0.031)) < 0.02); }  // from Materials
 static bool isLava(float4 geom, float4 mat) { return geom.w >= 0 && length_squared(geom.xyz) > 12 && lavaColor(mat.rgb); }
 
 constant float CELL = 0.5;  // blocks per water simulation cell; 512 cells
@@ -722,6 +806,12 @@ static float3 waveNormal(texture2d<float, access::sample> field, constant Unifor
         float2 r = float2(vnoise(w, int2(389, 331), float2(u.p6.z * 0.9, u.p6.z * 0.5)),
                           vnoise(w.yx, int2(331, 389), float2(-u.p6.z * 0.6, u.p6.z))) - 0.5;
         grad += r * 0.2 * (1 - dist / 32);
+    }
+    if (dist < 64) {  // a longer chop running across the ripples
+        float2 w = rel + u.camOff.xz + u.p6.xy;
+        float2 r = float2(vnoise(w, int2(149, 167), float2(-u.p6.z * 0.23, u.p6.z * 0.31)),
+                          vnoise(w.yx, int2(181, 139), float2(u.p6.z * 0.29, -u.p6.z * 0.19))) - 0.5;
+        grad += r * 0.12 * (1 - dist / 64);
     }
     grad *= strength * saturate(1 - dist / 128);
     return normalize(float3(-grad.x, 1, -grad.y));
@@ -775,10 +865,20 @@ kernel void waveKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration
     field.write(float4(swell + height, saturate(crash * 0.5 + max(height - 0.4, 0.0) * 3), 0, 0), id);
 }
 
-// Bright web of focused light on whatever lies under water: the borders between drifting cells, about a block wide.
-static float caustic(float2 p, float t) {
-    p += (vnoise(p, int2(211, 197), float2(t * 0.3, -t * 0.2)) - 0.5) * 0.9;
-    float2 q = p * (640.0 / 512), f = fract(q);
+// Sunlight focused by ripples onto what lies under water, as extra light: 0 under still water, high on the thin
+// filaments, a little below 0 between them. A net of cell borders bent by four
+// travelling waves (the caller adds the simulated surface's own slope), so the filaments curve, stretch and pinch. p is where the ray to the
+// sun leaves the water (wraps at 512), blur the width of a pixel there. Speeds are per hour, like the time.
+static float caustic(float2 p, float t, float depth, float blur) {
+    constexpr float2 wave[4] = {float2(131, 57), float2(-79, 191), float2(-307, -131), float2(89, -397)};
+    constexpr float speed[4] = {853, 1049, 1409, 1613};
+    float2 bent = p;
+    constexpr float reach[4] = {0.2, 0.16, 0.11, 0.09};
+    for (int i = 0; i < 4; i++) {
+        float2 k = wave[i] * (2 * M_PI_F / 512);
+        bent += normalize(k) * (reach[i] * sin(dot(k, p) - t * speed[i] * (2 * M_PI_F / 3600) + i * 1.7));
+    }
+    float2 q = bent * (640.0 / 512), f = fract(q);
     int2 i = (int2(floor(q)) % 640 + 640) % 640;
     float f1 = 8, f2 = 8;  // squared distances to the two nearest cell centres
     for (int y = -1; y <= 1; y++)
@@ -788,7 +888,7 @@ static float caustic(float2 p, float t) {
             uint h = uint(c.x) * 374761393u + uint(c.y) * 668265263u;
             h = (h ^ (h >> 13)) * 1274126177u;
             float2 r = float2(h >> 16, h & 0xffffu) / 65535;
-            float2 centre = float2(x, y) + 0.5 + 0.38 * sin(t * (0.7 + r) + r.yx * 6.2831);
+            float2 centre = float2(x, y) + 0.5 + 0.38 * sin(t * (2 * M_PI_F / 3600) * floor(300 + r * 600) + r.yx * 6.2831);
             float d = length_squared(centre - f);
             if (d < f1) {
                 f2 = f1;
@@ -797,7 +897,12 @@ static float caustic(float2 p, float t) {
                 f2 = min(f2, d);
             }
         }
-    return pow(saturate(1 - (sqrt(f2) - sqrt(f1)) * 1.6), 4.0) * 0.8;
+    // thin where the light has just gathered, wider and weaker deeper down or where a pixel cannot hold it
+    float thin = 0.055, width = thin + depth * 0.012 + blur * 0.8, gap = (sqrt(f2) - sqrt(f1)) / width;
+    float light = 1 / (1 + gap * gap);
+    light *= light * (0.35 + 1.3 * f1);  // uneven: brightest where filaments meet
+    float mean = width * 1.1;
+    return (light - mean) * min(thin * 2 / width, 1.0) * saturate(1.4 - blur * 2.5) * saturate(depth * 0.8);
 }
 
 static float3 finite(float3 v) { return select(v, float3(0), isnan(v) || isinf(v)); }
@@ -880,6 +985,22 @@ static bool skipPixel(constant Uniforms& u, Scene s, float2 uv, float d) {
     return !(top.hit && top.water);
 }
 
+// normal from the closer neighbour on each axis, so edges stay sharp
+static float3 depthNormal(constant Uniforms& u, depth2d<float, access::read> depthTex, int2 c, float3 rel, float3 v) {
+    int2 dsize = int2(depthTex.get_width(), depthTex.get_height());
+    float2 px = 1 / float2(dsize), cuv = (float2(c) + 0.5) * px;
+    float3 a = unproject(u, cuv + float2(px.x, 0), depthTex.read(uint2(min(c.x + 1, dsize.x - 1), c.y))) - rel;
+    float3 b = rel - unproject(u, cuv - float2(px.x, 0), depthTex.read(uint2(max(c.x - 1, 0), c.y)));
+    float3 e = unproject(u, cuv + float2(0, px.y), depthTex.read(uint2(c.x, min(c.y + 1, dsize.y - 1)))) - rel;
+    float3 f = rel - unproject(u, cuv - float2(0, px.y), depthTex.read(uint2(c.x, max(c.y - 1, 0))));
+    float3 dx = length_squared(a) < length_squared(b) ? a : b;
+    float3 dy = length_squared(e) < length_squared(f) ? e : f;
+    float3 n = cross(dx, dy);
+    // flat depth neighbours give a zero cross product; a NaN here gets smeared into black streaks by the filters
+    n = length_squared(n) > 1e-20 ? normalize(n) : -v;
+    return dot(n, v) > 0 ? -n : n;
+}
+
 static Surface surfaceAt(constant Uniforms& u, Scene s, constant Cine& k, texture2d<float, access::read> roof, depth2d<float, access::read> depthTex, int2 c, float d) {
     float2 dsize = float2(depthTex.get_width(), depthTex.get_height());
     float2 px = 1 / dsize;
@@ -911,17 +1032,7 @@ static Surface surfaceAt(constant Uniforms& u, Scene s, constant Cine& k, textur
         p = u.camOff.xyz + v * surf.t;
         n = dot(surf.n, v) > 0 ? -surf.n : surf.n;
     } else {  // not in the traced scene at that depth (entities, cut-out leaves)
-        // normal from the closer neighbour on each axis, so edges stay sharp
-        float3 a = unproject(u, cuv + float2(px.x, 0), depthTex.read(uint2(min(c.x + 1, int(dsize.x) - 1), c.y))) - rel;
-        float3 b = rel - unproject(u, cuv - float2(px.x, 0), depthTex.read(uint2(max(c.x - 1, 0), c.y)));
-        float3 e = unproject(u, cuv + float2(0, px.y), depthTex.read(uint2(c.x, min(c.y + 1, int(dsize.y) - 1)))) - rel;
-        float3 f = rel - unproject(u, cuv - float2(0, px.y), depthTex.read(uint2(c.x, max(c.y - 1, 0))));
-        float3 dx = length_squared(a) < length_squared(b) ? a : b;
-        float3 dy = length_squared(e) < length_squared(f) ? e : f;
-        n = cross(dx, dy);
-        // flat depth neighbours give a zero cross product; a NaN here gets smeared into black streaks by the filters
-        n = length_squared(n) > 1e-20 ? normalize(n) : -v;
-        if (dot(n, v) > 0) n = -n;
+        n = depthNormal(u, depthTex, c, rel, v);
         surf = trace(s, p + n * (eps + 0.05), -n, eps + 0.2, SOLID | WATER);
         if (surf.hit && dot(surf.n, n) > 0.4) {
             p += n * (eps + 0.05 - surf.t);
@@ -1061,7 +1172,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
         }
         ao += max(h.hit ? saturate(1 - h.t / u.p0.z) : 0.0, 1 - through);
         if (bounces == 0) continue;
-        float3 kept = glassTint(s, u.p8.w, o, rd, h.hit ? h.t : 32) * through;
+        float3 kept = glassTint(s, u, o, rd, h.hit ? h.t : 32) * through;
         if (!h.hit) {
             gi += sky(u, cine, skyMap, rd) * kept * (surf.hit ? skyReach(u, surf.lightmap) : 1);
             continue;
@@ -1082,6 +1193,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
         }
     }
 
+    bool water_ = surf.hit && surf.water && u.p5.x > 0.5 && u.p5.w < 0.5;
     float sun = 1;
     int mode = int(u.p1.y);
     if (mode != 0 && u.sunColor.w > 0.5) {
@@ -1100,11 +1212,24 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
     bool stained = false;
     if (sun > 0 && mode != 0 && sunUp(u) && !distant) {
         // behind stained glass the sun counts as a coloured lamp; clear glass has no colour and lets it pass
-        float3 kept = glassTint(s, u.p8.w, o, u.sunDir.xyz, 256);
+        float3 kept = glassTint(s, u, o, u.sunDir.xyz, 256);
         if ((stained = coloured(kept))) {
             lamp = u.sunColor.rgb * kept * sun * (foliage ? 0.7 : max(dot(n, u.sunDir.xyz), 0.0));
             sun = 0;
         }
+    }
+
+    // Entities and items are not in the block scene: an eye ray finds them, and their lamp light then follows
+    // their own shape. Only where no block face sits at the drawn depth, so terrain pays no extra ray.
+    float3 eye = unproject(u, (float2(c) + 0.5) / dsize, d);
+    float far_ = length(eye), thick = 0.02 + 0.002 * far_;
+    float3 look = eye / far_, ln = n, lo = o;
+    bool entity = u.p11.x > 0 && !water_ && (!surf.hit || length(p - u.camOff.xyz) - far_ > thick * 0.5)
+        && hitsEntity(entities, u.camOff.xyz + look * (far_ - thick), look, 2 * thick);
+    if (entity) {
+        ln = depthNormal(u, depthTex, c, eye, look);
+        lo = u.camOff.xyz + eye + ln * (0.02 + 0.001 * far_);
+        albedo = 0;  // tells the composite to reflect off the pixel's own colour
     }
 
     if (surf.hit && surf.emit > 0) {  // light sources are not shaded
@@ -1115,7 +1240,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
         rest = false;
     } else if (u.p11.x > 0 && !rest) {
         float seen;
-        lamp += lampLight(b, o, n, foliage, samples < stride ? 1 : int(u.p11.y), seed, seen);
+        lamp += lampLight(b, lo, ln, foliage && !entity, samples < stride ? 1 : int(u.p11.y), seed, seen, entity);
         lamp *= min(1.0, 4 / max(max3(lamp.x, lamp.y, lamp.z), 1e-4));
         // the game's picture has block light that passes through everything: where the source is hidden, take some
         // back, or fences and trapdoors cast no shadow. Exclusive lighting removes it properly.
@@ -1136,7 +1261,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
         float radius = 0.14 * sqrt(rnd(seed)), turn = rnd(seed) * 6.2831853;
         float3 d = normalize(u.sunDir.xyz + (side * cos(turn) + up * sin(turn)) * radius);
         if (dot(n, d) > 0 && clearPath(s, o, d, 256))
-            lamp += u.sunColor.rgb * glassTint(s, u.p8.w, o, d, 256) * (0.12 * (1 - sun) * dot(n, u.sunDir.xyz));
+            lamp += u.sunColor.rgb * glassTint(s, u, o, d, 256) * (0.12 * (1 - sun) * dot(n, u.sunDir.xyz));
     }
 
     if (cine.bolt.w > 0 && !distant) {  // lightning: a tall thin lamp, checked with one shadow ray somewhere along it
@@ -1146,7 +1271,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
             lamp += float3(0.8, 0.87, 1) * (cine.bolt.w * facing * 2.2 / (1 + d * d / 6400));
     }
 
-    bool water = surf.hit && surf.water && u.p5.x > 0.5 && u.p5.w < 0.5;
+    bool water = water_;
     // roughness for the composite; 1 means no reflection
     bool shiny = u.p2.x > 0.5 && (water || (!surf.water && u.p2.z > 0.5 && !foliage));
 
@@ -1156,7 +1281,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
     outLight.write(rest ? float4(0, 0, 0, -1) : float4(finite(gi), ao), id);
     outRefl.write(float4(finite(lamp), sun), id);
     // the normal's length tags the material: 2 water, 3 metal, 4 glowing, below 1.5 plain with F0 = length - 1
-    float tag = water ? 2 : surf.hit && surf.emit > 0 ? 4 : surf.hit && metal > 0.5 && u.p2.x > 0.5 && u.p2.z > 0.5 ? 3 : surf.hit && metal < 0.5 ? 1 + metal : 1.04;
+    float tag = water ? 2 + 0.001 * surf.churn : surf.hit && surf.emit > 0 ? 4 : surf.hit && metal > 0.5 && u.p2.x > 0.5 && u.p2.z > 0.5 ? 3 : surf.hit && metal < 0.5 ? 1 + metal : 1.04;
     outGeom.write(float4(n * tag, dist), id);
     outMat.write(float4(albedo, shiny ? rough : 1.0), id);
 }
@@ -1165,6 +1290,88 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
 static float3 toLinear(float3 c) { return pow(max(c, 0.0), float3(2.2)); }
 static float3 toDisplay(float3 c) { return pow(max(c, 0.0), float3(1 / 2.2)); }
 
+// Lamp light reflected off a surface, summed in linear light. It is rolled off into what headroom is left as one
+// number, so bright or overlapping sources neither clip nor change hue.
+static float3 lampLit(float3 c, float3 albedo, float3 light) {
+    float3 lin = toLinear(c), add = toLinear(albedo) * light;
+    float most = max3(add.x, add.y, add.z), room = max(1 - max3(lin.x, lin.y, lin.z), 0.05);
+    return most > 0 ? toDisplay(lin + add * (room * (1 - exp(-most / room)) / most)) : c;
+}
+
+
+// Vanilla's block light is always orange. In linear light, turn that part to the colour arriving here and add what the
+// sources reflect off the pixel's own colour. open: how much of the sky's light reaches the pixel.
+static float3 lampRecolour(constant Uniforms& u, float3 c, float3 surfaceColor, float3 light, float day, float open) {
+    float brightest = max3(light.r, light.g, light.b);
+    float share = 0.85 * brightest / (brightest + 0.03 + 0.5 * open) * (1 - 0.85 * day);
+    float3 turned = toDisplay(toLinear(c) * mix(float3(1), light / brightest * 1.3, share));
+    return lampLit(turned, surfaceColor, light * (1 - 0.7 * day));
+}
+
+// an entity's texture colour is its picture with vanilla's light divided back out, roughly
+static float3 bodyColor(constant Uniforms& u, float3 base, float3 light) {
+    return saturate(base / clamp(luma(u.ambient.rgb) + 0.04 + 1.5 * max3(light.r, light.g, light.b), 0.3, 1.0));
+}
+
+// The first-person hand is drawn after everything else, beside the camera: one choice of sources and one shadow ray
+// each, from the eye, serve all of its pixels, so it is lit steadily with no denoiser.
+struct HandLamps {
+    float4 info;  // how many, sun visibility, sky's reach
+    Lamp lamps[8];
+};
+
+kernel void handPickKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration_structure accel [[buffer(1)]],
+                           const device Quad* quads [[buffer(3)]], const device Lamp* lamps [[buffer(7)]],
+                           device HandLamps& out [[buffer(5)]]) {
+    Scene s = {accel, quads};
+    float3 eye = u.camOff.xyz;
+    int count = 0;
+    float weight[8];
+    for (int i = 0; i < int(u.p11.x); i++) {
+        float3 c = lampGives(lamps[i], eye, float3(0), true, true, u.p13.z > 0.5);
+        float w = max3(c.x, c.y, c.z);
+        if (w < 0.004 || (count == 8 && w <= weight[7])) continue;
+        int at = min(count, 7);
+        for (; at > 0 && weight[at - 1] < w; at--) weight[at] = weight[at - 1], out.lamps[at] = out.lamps[at - 1];
+        weight[at] = w;
+        out.lamps[at] = lamps[i];
+        count = min(count + 1, 8);
+    }
+    for (int k = 0; k < count; k++) {
+        float3 to = out.lamps[k].pos.xyz - eye;
+        float d = length(to);
+        float3 dir = to / max(d, 1e-4);
+        Hit h = trace(s, eye, dir, d, SOLID);
+        float gone = 0;
+        for (int step = 0; step < 4 && h.hit && h.ice; step++) {
+            gone += h.t + 0.01;
+            h = trace(s, eye + dir * gone, dir, max(d - gone, 0.0), SOLID);
+        }
+        bool hidden = h.hit && !(h.emit > 0 && d - h.t - gone < 4);
+        out.lamps[k].col.rgb *= hidden ? float3(0) : glassTint(s, u, eye, dir, d);
+    }
+    bool sun = sunUp(u) && !trace(s, eye, u.sunDir.xyz, 256, SOLID).hit;
+    out.info = float4(count, sun, trace(s, eye, float3(0, 1, 0), 256, SOLID).hit ? 0.15 : 1.0, 0);
+}
+
+// u.invViewProj is the hand's own here; its depth was cleared first, so whatever has depth is the hand
+kernel void handKernel(constant Uniforms& u [[buffer(0)]], const device HandLamps& h [[buffer(5)]],
+                       texture2d<float, access::read> color [[texture(0)]],
+                       depth2d<float, access::read> depthTex [[texture(1)]],
+                       texture2d<float, access::write> out [[texture(2)]], uint2 id [[thread_position_in_grid]]) {
+    float4 c = color.read(id);
+    float d = depthTex.read(id);
+    if (!isSky(d)) {
+        float2 uv = (float2(id) + 0.5) / float2(out.get_width(), out.get_height());
+        float3 rel = unproject(u, uv, d), n = depthNormal(u, depthTex, int2(id), rel, normalize(rel));
+        float3 light = 0;
+        for (int k = 0; k < int(h.info.x); k++) light += lampGives(h.lamps[k], u.camOff.xyz + rel, n, false, true, u.p13.z > 0.5);
+        float day = saturate(dot(u.sunColor.rgb, float3(0.333))) * h.info.y * u.sunColor.w;
+        if (max3(light.r, light.g, light.b) > 0)
+            c.rgb = lampRecolour(u, c.rgb, bodyColor(u, c.rgb, light), light, day, luma(u.skyLight.rgb) * h.info.z);
+    }
+    out.write(c, id);
+}
 
 // roughness above this has no visible mirror image: reflections fade out towards it
 static float reflFade(float rough) { return 1 - smoothstep(0.7, 0.85, rough); }
@@ -1248,7 +1455,7 @@ static float3 reflected(Bound b, depth2d<float, access::read> depthTex, texture2
         }
     }
     // a mirrored ray through stained glass takes its colour, as sunlight and lamp light do
-    return pictured ? col : col * glassTint(b.s, u.p8.w, o, rd, h.hit ? h.t : 128);
+    return pictured ? col : col * glassTint(b.s, u, o, rd, h.hit ? h.t : 128);
 }
 
 // glass is marked in the geometry buffer by a longer normal
@@ -1329,7 +1536,7 @@ kernel void sunKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration_
         else if (!at.foliage && dot(at.n, sd) <= 0) sun = 0;
         else sun = sunSeen(u, s, entities, at.foliage ? at.p + sd * 0.9 : base, base, at.surf.hit, at.foliage, farTerrain(u, at.p), true, seed);
         // behind stained glass the trace pass counts the sun as a coloured lamp instead
-        if (sun > 0 && !farTerrain(u, at.p) && coloured(glassTint(s, u.p8.w, base, sd, 256))) sun = 0;
+        if (sun > 0 && !farTerrain(u, at.p) && coloured(glassTint(s, u, base, sd, 256))) sun = 0;
     }
     out.write(float4(sun, 0, 0, 0), id);
 }
@@ -1922,7 +2129,7 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
     // eye. The game's own picture already has the glass blended in and is left alone.
     float3 seeThrough = 1;
     if (glass) {
-        seeThrough = glassTint({accel, quads}, u.p8.w, u.camOff.xyz, ray_, dist < 0 ? 256 : max(dist, pane.w + 0.2));
+        seeThrough = glassTint({accel, quads}, u, u.camOff.xyz, ray_, dist < 0 ? 256 : max(dist, pane.w + 0.2));
         l.rgb *= seeThrough;
         r.rgb *= seeThrough;
     }
@@ -1951,8 +2158,8 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
         if (waves) {
             float fade = saturate(1 - dist / 224);
             float3 tilt = normalize(nearGeom.xyz);  // of flowing water; level water gives straight up
-            bool flows = tilt.y < 0.999;
-            float amp = flows ? 0 : u.p8.y * saturate(1 - dist / 128), planeY = ray_.y * dist, crash = 0;
+            float steep = length(tilt.xz), flat_ = 1 - saturate(steep * 6);  // swells die out as the surface starts to run
+            float amp = u.p8.y * flat_ * saturate(1 - dist / 128), planeY = ray_.y * dist, crash = 0;
             float t = max((planeY + 1.4 * amp) / ray_.y, 0.0), end = (planeY - 0.8 * amp) / ray_.y;
             float2 origin = u.camOff.xz + u.p6.xy;
             float stepT = (end - t) / 12, above = 1.4 * amp;
@@ -1969,20 +2176,34 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
             float2 at_ = (ray_ * t).xz + origin;
             spotAt = at_;
             float2 wave = waveAt(field, u, (ray_ * t).xz);
-            height = flows ? 0 : wave.x * fade;
+            height = wave.x * fade * flat_;
             crash = wave.y;
             wn = waveNormal(field, u, (ray_ * t).xz, dist, max(u.p7.x, 0.4) * u.p8.y);
-            if (flows) {  // lean with the surface, and carry ripples downhill
-                wn = normalize(wn + float3(tilt.x, 0, tilt.z));
-                float2 run = normalize(tilt.xz) * u.p6.z * 4.5;
-                streak = (vnoise(at_, int2(1536, 1536), -run) - 0.5) * saturate(1 - dist / 64);
+            if (steep > 0.01) wn = normalize(wn + float3(tilt.x, 0, tilt.z));  // lean with the surface
+            float level = u.camOff.y + planeY + u.info.z;  // this water's height in the world
+            float detail = saturate(1 - dist / 64) * running(level);
+            if (detail > 0) {  // carry ripples downhill
+                float2 bent = at_ + (vnoise(at_, int2(419, 431), 0) - 0.5) * float2(1.3, -0.9);  // no lattice
+                float long_ = downhill(bent, level, int2(1231, 373), u.p6.z, 1.8) - 0.5;
+                float fine = downhill(bent, level, int2(2551, 911), u.p6.z, 2.9) - 0.5;
+                streak = (long_ + fine * 0.7) * detail;
+                wn = normalize(wn + float3(long_, 0, fine) * 0.18 * detail);
+                foam = smoothstep(0.2, 0.7, steep) * smoothstep(0.05, 0.35, long_ + fine) * 0.55 * detail;
+            }
+            uint mask = uint(max(length(nearGeom.xyz) - 2, 0.0) * 1000 + 0.5);
+            if (mask != 0 && dist < 96) {  // boiling where a fall comes down, thinning away from it
+                float near = nearFall(fract(at_), mask);
+                float boil = vnoise(at_, int2(1801, 1693), float2(u.p6.z * 3.1, u.p6.z * 2.3)) * 0.55
+                           + vnoise(at_.yx, int2(3203, 2999), float2(-u.p6.z * 4.3, u.p6.z * 3.7)) * 0.45;
+                foam = max(foam, smoothstep(0.75, 0.25, boil - near * near * 0.6 + 0.3) * near * 0.85);
+                wn = normalize(wn + float3(boil - 0.5, 0, 0.5 - boil) * near * 0.7);
             }
             // broken white water where swells collide, and flecks on tall crests
             // only close by: froth finer than a pixel is just static
             if (dist < 64 && crash > 0) {
                 float lace = vnoise(at_, int2(787, 733), float2(u.p6.z * 0.7, -u.p6.z * 0.5)) * 0.6
                            + vnoise(at_.yx, int2(1801, 1693), float2(-u.p6.z, u.p6.z * 0.8)) * 0.4;
-                foam = saturate(crash * smoothstep(0.45, 0.8, lace)) * 0.4 * (1 - dist / 64);
+                foam = max(foam, saturate(crash * smoothstep(0.45, 0.8, lace)) * 0.4 * (1 - dist / 64));
             }
             if (fluids.info.x > 0) {
                 float3 spot = u.camOff.xyz + ray_ * t;
@@ -2041,7 +2262,7 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
             float3 albedo = saturate(c * lift);
             c *= min(min(ours, 1.25) * lift, 3.0);  // capped: particles and rain sit on this depth too
             // lamp light falls mostly on the block's average colour, as in the normal mode, or dark rooms turn gritty
-            c += mix(m.rgb * 0.9, albedo, saturate(dot(c, float3(0.333)) * 3)) * r.rgb * l.a * saturate(1 - c);
+            c = lampLit(c, mix(m.rgb * 0.9, albedo, saturate(0.5 + dot(c, float3(0.333)) * 3)), r.rgb * l.a);
         }
         float3 base = c;
         bool glowing = isLava(nearGeom, nearMat);  // lava lights itself: no occlusion or sun shadow on it
@@ -2070,13 +2291,17 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
         if (!exact) c += base * l.rgb * u.p1.x * saturate(1 - base);  // only into the headroom, so it can't clip
         float brightest = max3(r.r, r.g, r.b);
         if (!exact && brightest > 0 && !waterPx && tag < 3.5) {
-            // vanilla block light is always orange: recolour it to the light that really arrives here
+            // Entities, items, plants and terrain without exclusive lighting keep vanilla's picture, whose block light
+            // is always orange. In linear light, turn that part to the colour arriving here and add what the lamps
+            // reflect off the pixel's own colour: texture and material stay, and sky light dilutes it smoothly.
             float day = saturate(dot(u.sunColor.rgb, float3(0.333))) * r.a * u.sunColor.w;
-            float share = saturate(brightest * 6) * (1 - 0.85 * day);
-            c *= mix(float3(1), r.rgb / brightest * 1.15, 0.85 * share);
-            // the light itself falls on the surface's own colour, which survives where the picture is black
-            float3 surfaceColor = mix(m.rgb * 0.9, base, saturate(dot(base, float3(0.333)) * 3));
-            c += surfaceColor * r.rgb * saturate(1 - c) * (1 - 0.7 * day);
+            // the sky's share of the pixel is not the lamps' to recolour
+            float3 at_ = ray_ * dist + u.camOff.xyz;
+            float open = luma(u.skyLight.rgb) * (aboveRoof(u, roof, at_) > -0.06 ? 1.0 : 0.15);
+            // an entity's texture colour is its picture with vanilla's light divided back out, roughly
+            float3 surfaceColor = dot(nearMat.rgb, float3(1)) < 0.05 ? bodyColor(u, base, r.rgb)
+                                : mix(m.rgb * 0.9, base, saturate(dot(base, float3(0.333)) * 3));
+            c = lampRecolour(u, c, surfaceColor, r.rgb, day, open);
         }
         if (waves) {
             float light_ = saturate(dot(u.sunColor.rgb, float3(0.333))) * r.a;
@@ -2122,12 +2347,53 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
         }
         c = toDisplay(lit);
         // depth under a water pixel is the floor, since water writes none
-        if (!lean && (waterPx || u.p5.w > 0.5) && d > 0 && !isSky(d) && u.sunColor.w > 0.5 && dist < 64 && u.p7.y > 0 && r.a > 0) {
-            float3 floorAt = unproject(u, uv, d) + u.camOff.xyz;
-            float web = caustic(floorAt.xz + u.p6.xy, u.p6.z);
-            // shallow water bends light too little to gather it: none at one block deep, full from three
-            if (waterPx) web *= smoothstep(1.0, 3.0, ray_.y * dist - (floorAt.y - u.camOff.y));
-            c += base * u.sunColor.rgb * web * 0.45 * u.p7.y * r.a * saturate(1 - dist / 64);
+        if (!lean && (waterPx || u.p5.w > 0.5) && d > 0 && !isSky(d) && u.sunColor.w > 0.5 && u.p7.y > 0 && r.a > 0
+            && u.sunDir.y > 0) {
+            float3 seenAt = unproject(u, uv, d), floorAt = seenAt + u.camOff.xyz;
+            float len = length(seenAt);
+            // the ray to the sun bends at the surface, so under water it stands steeper
+            float3 sun = float3(u.sunDir.x / 1.333, 0, u.sunDir.z / 1.333);
+            sun.y = sqrt(1 - dot(sun.xz, sun.xz));
+            // from inside the water only the sea's level is known; a lake above it counts as two blocks deep
+            float deep = (waterPx ? u.camOff.y + ray_.y * dist : u.p10.y - 0.6) - floorAt.y;
+            if (!waterPx && deep < -0.5) deep = 2;
+            if (deep > 0.1 && len < 64) {
+                float2 up = sun.xz * (deep / sun.y), entry = floorAt.xz + up;
+                // the swell and wakes on the surface above push the net around
+                float2 rel = entry - u.camOff.xz;
+                float h0 = waveAt(field, u, rel).x;
+                float2 slope = float2(waveAt(field, u, rel + float2(CELL, 0)).x - h0,
+                                      waveAt(field, u, rel + float2(0, CELL)).x - h0) / CELL;
+                float2 bent = slope * (u.p8.y * 0.25 * min(deep, 6.0));
+                float pixel = len * length(normalize(unproject(u, uv + float2(1.0 / out.get_width(), 0), 0.5)) - ray_)
+                            / max(abs(ray_.y), 0.3);
+                float web = caustic(entry + bent + u.p6.xy, u.p6.z, deep, pixel);
+                float3 kept = exp(-float3(0.22, 0.055, 0.04) * deep - deep / 14) * smoothstep(0.1, 0.7, deep);
+                float3 add = base * u.sunColor.rgb * kept * web * 0.6 * u.p7.y * r.a * saturate(u.sunDir.y * 2.5)
+                           * saturate(2 - len / 32);
+                // A wall turned from the sun takes little of it. The submerged face has no normal here: take it from
+                // the depth, on each axis from the neighbour nearer in depth, so edges do not bend it.
+                float3 side[2];
+                for (int axis = 0; axis < 2; axis++) {
+                    int2 step = int2(axis == 0, axis == 1), last = int2(out.get_width(), out.get_height()) - 1;
+                    uint2 ahead = uint2(clamp(int2(id) + step, int2(0), last)), back = uint2(clamp(int2(id) - step, int2(0), last));
+                    float da = depthTex.read(ahead), db = depthTex.read(back);
+                    bool forward = abs(da - d) < abs(db - d);
+                    float2 at2 = uv + float2(forward ? step : -step) / float2(last + 1);
+                    side[axis] = (unproject(u, at2, forward ? da : db) - seenAt) * (forward ? 1.0 : -1.0);
+                }
+                float3 n = normalize(cross(side[0], side[1]));
+                if (dot(n, ray_) > 0) n = -n;
+                add *= saturate(dot(n, sun) / sun.y);
+                // The surface's sun (r.a) misses ledges and overhangs below it: one short ray, only where a filament
+                // shows. Lit water alone darkens between them, or shade would keep a faint net.
+                if (waterPx) {
+                    add = max(add - 0.004, 0.0);
+                    if (any(add > 0) && !clearPath({accel, quads}, floorAt - ray_ * 0.05 + sun * 0.02, sun,
+                                                   min(deep / sun.y, 24.0))) add = 0;
+                }
+                c = max(c + add, 0.0);
+            }
         }
         if (waves) {
             float light_ = saturate(dot(u.sunColor.rgb, float3(0.333))) * r.a;
@@ -2146,23 +2412,42 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
                 c += tint * spot * r.a * saturate(peak * 8) * min(u.p2.y, 1.0);
             }
         }
-        if (!lean && (fluids.info.y > 0 || fluids.info.x > 0) && nearGeom.y > 3.5 && isLava(nearGeom, nearMat) && ray_.y < -0.02) {
+        // falling water: the face the traced sample found, where this pixel's ray meets it
+        if (!lean && isWater && !waterPx && u.p8.y > 0 && u.p5.w < 0.5 && abs(nearGeom.y) < 1) {
+            float3 face = normalize(nearGeom.xyz);
+            float3 sample_ = normalize(unproject(u, (float2(bestAt) + 0.5) / half_, 0.5)) * nearGeom.w;
+            float t = dot(face, sample_) / min(dot(face, ray_), -0.02);
+            if (t > 0 && t < 96 && (dist < 0 || t < dist + 0.1)) {
+                float3 p = u.camOff.xyz + ray_ * t;
+                float2 at = float2(p.x + p.z + u.p6.x + u.p6.y, p.y + u.info.z);
+                float sheet = fallNoise(at, int2(1543, 271), u.p6.z, 4.0), spray = fallNoise(at, int2(3089, 787), u.p6.z, 6.5);
+                float white = smoothstep(0.5, 0.85, sheet * 0.65 + spray * 0.35) * (1 - t / 96);
+                float day = 0.35 * saturate(luma(u.skyLight.rgb + u.ambient.rgb) + 0.1) + 0.65 * saturate(dot(u.sunColor.rgb, float3(0.333))) * r.a;
+                c = mix(c * (0.92 + 0.16 * sheet), float3(0.85, 0.93, 1) * day, white * 0.7);
+            }
+        }
+        // under water the raster picture is fogged, and there is nothing to redraw it with
+        if (!lean && fluids.info.w >= 0 && u.p5.w < 0.5 && isLava(nearGeom, nearMat)) {
             // lava may not be in the depth buffer: find this pixel's spot on its plane from the traced sample
-            float far = normalize(unproject(u, (float2(bestAt) + 0.5) / half_, 0.5)).y * nearGeom.w / ray_.y;
-            float3 p = u.camOff.xyz + ray_ * far;
-            float4 shape = far < 64 ? lavaShape(fluids, p, p.xz + u.p6.xy, u.p6.z, far) * saturate(2 - far / 32) : float4(0);
-            if (any(shape != 0)) {
-                // slide the texture down the slope, so the surface seems to rise and sink
-                float3 lift = ray_ * far + float3(shape.y, 0, shape.z) * 0.22 - ray_ * (shape.x / max(-ray_.y, 0.25));
-                float4 clip = u.viewProj * float4(lift, 1);
-                float2 size = float2(out.get_width(), out.get_height());
-                uint2 moved = uint2(clamp((clip.xy / clip.w * 0.5 + 0.5) * size, float2(0), size - 1));
-                uint2 mg = uint2(clamp(float2(moved) / size * half_, float2(0), half_ - 1));
-                if (isLava(geom.read(mg), mat.read(mg))) c = scene.read(moved).rgb;
-                // glowing by itself, it shows its shape by the crust: thick and dark where it faces away
-                float3 ln = normalize(float3(-shape.y, 1, -shape.z));
-                c *= clamp(0.35 + 0.65 * saturate(dot(ln, -ray_)) / max(-ray_.y, 0.2) + 0.5 * dot(ln.xz, float2(0.6, 0.35)), 0.3, 1.5);
-                c = shape.w < 0 ? mix(c, molten(0.12) + luma(c) * 0.12, saturate(-shape.w)) : mix(c, molten(0.55 + 0.45 * shape.w), saturate(shape.w) * 0.8);
+            float3 face = normalize(nearGeom.xyz);
+            float3 sample_ = normalize(unproject(u, (float2(bestAt) + 0.5) / half_, 0.5)) * nearGeom.w;
+            float t = dot(face, sample_) / min(dot(face, ray_), -0.02);
+            // glass writes no depth and is already in the raster picture: keep that, or the pane vanishes
+            if (t > 0 && t < 96 && (dist < 0 || t < dist + 0.1 + 0.01 * t)
+                && !(u.p8.w > 0.5 && trace({accel, quads}, u.camOff.xyz, ray_, t, GLASS).hit)) {
+                float3 p = u.camOff.xyz + ray_ * t;
+                bool top = face.y > 0.5;
+                float4 shape = top && t < 64 && (fluids.info.y > 0 || fluids.info.x > 0)
+                    ? lavaShape(fluids, p, p.xz + u.p6.xy, u.p6.z, t) * saturate(2 - t / 32) : float4(0);
+                float heat = lavaHeat(p, p.xz + u.p6.xy + shape.yz * 0.22, p.y + u.info.z, face, u.p6.z, t);
+                float3 melt = molten(heat);
+                if (any(shape != 0)) {  // shows its shape by the crust: thick and dark where it faces away
+                    float3 ln = normalize(float3(-shape.y, 1, -shape.z));
+                    melt *= clamp(0.35 + 0.65 * saturate(dot(ln, -ray_)) / max(-ray_.y, 0.2) + 0.5 * dot(ln.xz, float2(0.6, 0.35)), 0.3, 1.5);
+                    melt = shape.w < 0 ? mix(melt, molten(0.12), saturate(-shape.w)) : mix(melt, molten(0.55 + 0.45 * shape.w), saturate(shape.w) * 0.8);
+                }
+                // without our sky nothing fogs this later (the Nether): fade into the game's own fog sooner
+                c = mix(melt, c, smoothstep(k.sky.x > 0.5 ? 64.0 : 24.0, 96.0, t));
             }
         }
         c = mix(exact ? vanilla : base, c, near);

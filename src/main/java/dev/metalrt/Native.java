@@ -35,6 +35,8 @@ final class Native {
 
     static native void setEntities(ByteBuffer vertices, ByteBuffer before, int quadCount);
 
+    static native void hand(long mrContext, long colorTexture, long depthTexture, ByteBuffer invViewProj);
+
     static native boolean interpolate(long mrContext, long colorTexture);
 
     static native void restore(long mrContext, long colorTexture);
