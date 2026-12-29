@@ -234,7 +234,7 @@ final class Config {
         choice("aaMode", "Anti-aliasing mode", 0, "TAA also calms shimmer. FXAA is cheaper and keeps no history.",
                 "FXAA", "TAA");
         toggle("frameGen", "Frame interpolation", false,
-                "Shows an in-between frame before each real one. Syncs to the display while it runs, even with VSync off; adds a little delay.");
+                "Shows an in-between frame before each real one, only while the game is below half the screen's refresh rate (30 FPS at 60 Hz). Syncs to the display while it runs; adds a little delay.");
         choice("tonemap", "Tone mapping", 0, "Soft only rolls off highlights. ACES adds film contrast.", "Off", "Soft", "ACES");
         slider("exposure", "Exposure", 25, 200, 100, "%", "");
         slider("saturation", "Saturation", 0, 200, 100, "%", "");
