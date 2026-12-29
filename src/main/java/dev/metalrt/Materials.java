@@ -80,6 +80,8 @@ final class Materials {
         // unpolished stone keeps a broad, faint sheen
         else if (!name.contains("redstone") && (name.contains("stone") || name.contains("deepslate") || name.contains("andesite")
                 || name.contains("diorite") || name.contains("granite"))) rough = 0.72f;
+        // lava's two bytes carry its slope, see SceneMesher.sloped: level until the mesher says otherwise
+        if (name.equals("lava")) return 127 | 127 << 8 | (light * 17) << 16;
         return (int) (rough * 255) | (int) (metal * 255) << 8 | (light * 17) << 16;
     }
 }

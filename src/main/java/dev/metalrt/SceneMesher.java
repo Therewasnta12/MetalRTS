@@ -22,6 +22,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import java.util.HashSet;
 import java.util.Set;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.material.FlowingFluid;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.AABB;
@@ -130,7 +131,7 @@ final class SceneMesher {
     /** What a block state is made of. The same for every block of that state, and slow to find out from its name. */
     private record Look(String name, boolean glass, boolean ice, boolean leaves, boolean cube, int light, int color,
             int props, int waterProps, boolean plant, float[] shape, int[] faces) {
-        static Look of(ClientLevel level, BlockState state, BlockPos pos) {
+        static Look of(ClientLevel level, BlockState state, BlockPos pos, boolean gaps) {
             String name = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
             int light = state.getLightEmission();
             // glass is meshed for reflections and coloured shadows: every other ray passes through it
@@ -145,15 +146,19 @@ final class SceneMesher {
                     || block instanceof DoorBlock || block instanceof TrapDoorBlock
                     || block instanceof IronBarsBlock && !glass || block instanceof LadderBlock
                     // full-size outlines with holes in the texture: as boxes they shut light in
-                    || name.endsWith("spawner") || name.endsWith("grate") || name.equals("vault")
+                    || name.endsWith("spawner") || name.endsWith("grate") || name.equals("vault") || name.equals("mangrove_roots")
                     || name.equals("beacon") || name.equals("scaffolding");
             List<float[]> shape = new ArrayList<>(); // corners, and the face each rectangle belongs to
             List<Integer> faces = new ArrayList<>();
             if (modelled) model(state, block instanceof VegetationBlock && (name.contains("grass") || name.contains("fern")) ? 4
                     // every texel where the hole's shape is seen in the light it lets through
                     : block instanceof DoorBlock || block instanceof TrapDoorBlock || block instanceof FenceBlock
-                    || block instanceof FenceGateBlock || block instanceof IronBarsBlock || block instanceof LadderBlock ? 1 : 2,
+                    || block instanceof FenceGateBlock || block instanceof IronBarsBlock || block instanceof LadderBlock
+                    // larger cells close the small holes of these
+                    || name.endsWith("grate") || name.equals("mangrove_roots") ? 1 : 2,
                     plant, shape, faces);
+            int props = Materials.props(name, false, light);
+            if (leaves && gaps) props = props & ~255 | holes(state); // leaves have no use for their roughness
             float[] corners = new float[shape.size() * 12];
             for (int i = 0; i < shape.size(); i++) System.arraycopy(shape.get(i), 0, corners, i * 12, 12);
             return new Look(name, glass, ice, leaves,
@@ -161,8 +166,19 @@ final class SceneMesher {
                     // stained panes have no map colour, and read as clear glass without their dye
                     Materials.color(name, glass && block instanceof BeaconBeamBlock dyed
                             ? dyed.getColor().getTextureDiffuseColor() : state.getMapColor(level, pos).col, light),
-                    Materials.props(name, false, light), Materials.props(name, true, light), plant,
+                    props, Materials.props(name, true, light), plant,
                     modelled && corners.length > 0 ? corners : null, faces.stream().mapToInt(Integer::intValue).toArray());
+        }
+
+        /** The hole mask of a leaf block: all its faces wear the same texture. */
+        private static int holes(BlockState state) {
+            List<BlockStateModelPart> parts = new ArrayList<>();
+            Minecraft.getInstance().getModelManager().getBlockStateModelSet().get(state)
+                    .collectParts(RandomSource.create(42), parts);
+            for (BlockStateModelPart part : parts)
+                for (Direction side : DIRECTIONS)
+                    for (BakedQuad q : part.getQuads(side)) return Cutout.leaf(q);
+            return 0;
         }
 
         /** Cut-out rectangles of the baked model. both: front and back of a flat plant are one surface to a ray. */
@@ -196,7 +212,7 @@ final class SceneMesher {
         else stale.add(key);
     }
     private int radius, ticks;
-    private boolean dirty, farDirty, pack, urgent;
+    private boolean dirty, farDirty, pack, gaps, urgent;
     private int lastUpload;
     boolean relit; // a nearby change went up: the renderer drops most of its lighting history, then clears this
     private final int[] versions = new int[1];
@@ -217,9 +233,15 @@ final class SceneMesher {
         return ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder());
     }
 
+    /** Not where the game itself draws leaves solid. */
+    private static boolean leafGaps() {
+        return Config.on("leafGaps") && Minecraft.getInstance().options.cutoutLeaves().get();
+    }
+
     void tick(ClientLevel world, BlockPos player) {
-        if (world != level || radius != wantedRadius() || pack != Config.on("pbrPack")) {
+        if (world != level || radius != wantedRadius() || pack != Config.on("pbrPack") || gaps != leafGaps()) {
             pack = Config.on("pbrPack");  // materials are baked into the meshes
+            gaps = leafGaps();
             level = world;
             radius = wantedRadius();
             offsets = offsets(radius);
@@ -387,7 +409,7 @@ final class SceneMesher {
         BlockPos corner = new BlockPos(sx << 4, sy << 4, sz << 4);
         // looks come from names, models and textures, none of them safe off this thread
         section.getStates().getAll(state -> {
-            if (!state.isAir() && !looks.containsKey(state)) looks.put(state, Look.of(level, state, corner));
+            if (!state.isAir() && !looks.containsKey(state)) looks.put(state, Look.of(level, state, corner, gaps));
         });
         for (int z = 0; z < 3; z++)
             for (int x = 0; x < 3; x++)
@@ -611,6 +633,8 @@ final class SceneMesher {
                             }
                             int flags = ((water ? 1 : 0) | dir.ordinal() << 1 | (look.leaves() ? 16 : 0) | (glass ? 32 : 0) | (ice ? 64 : 0) | (light > 0 ? 128 : 0)) << 24;
                             int cuts = lift != null && dir == Direction.UP ? Round.CUTS : 1;
+                            // water has no emission: that byte says which neighbours a fall comes down in
+                            int churn = water && dir == Direction.UP ? falls(job, states, fluid.getType(), x, y, z, next) << 16 : 0;
                             for (int cut = 0; cut < cuts * cuts; cut++) {
                                 if ((quads + 1) * Mesh.STRIDE > out.length) out = Arrays.copyOf(out, out.length * 2);
                                 int to = quads * Mesh.STRIDE;
@@ -622,7 +646,8 @@ final class SceneMesher {
                                     top = rounded(out, to, x, y, z, corners, lift, cut % cuts, cut / cuts);
                                 }
                                 out[to + 12] = color;
-                                int material = water ? sloped(props, dir == Direction.UP ? top : null) : props;
+                                int material = water || liquid && name.equals("lava")
+                                        ? sloped(props, dir == Direction.UP ? top : null) | churn : props;
                                 out[to + 13] = material | flags;
                                 quads++;
                             }
@@ -671,6 +696,22 @@ final class SceneMesher {
         Native.timed("cpu.mesher.total", start);
         return new Built(mesh, isBare);
     }
+
+    /** Bit per neighbour a fall comes down in, at this height or from above; the order is rt.metal's nearFall. */
+    private static int falls(Job job, BlockState[] states, Fluid type, int x, int y, int z, BlockPos.MutableBlockPos at) {
+        int mask = 0;
+        for (int i = 0; i < 8; i++) {
+            int nx = x + AROUND[i][0], nz = z + AROUND[i][1];
+            for (int ny = y; ny <= y + 1; ny++) {
+                at.set((SectionPos.x(job.here()) << 4) + nx, (SectionPos.y(job.here()) << 4) + ny, (SectionPos.z(job.here()) << 4) + nz);
+                FluidState f = stateAt(job, states, nx, ny, nz, at).getFluidState();
+                if (f.getType().isSame(type) && f.hasProperty(FlowingFluid.FALLING) && f.getValue(FlowingFluid.FALLING)) mask |= 1 << i;
+            }
+        }
+        return mask;
+    }
+
+    private static final int[][] AROUND = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 }, { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } };
 
     /** The height of a fluid corner, as MetalRender draws it. x, z: the corner, 0..16. */
     private static float corner(Job job, BlockState[] states, Fluid type, int x, int y, int z, BlockPos pos, BlockPos.MutableBlockPos at) {
@@ -726,7 +767,7 @@ final class SceneMesher {
         return h;
     }
 
-    /** Water's roughness and F0 are constants, so their two bytes carry the surface's x and z slope: 127 is level. */
+    /** Water's and lava's roughness and F0 are constants, so their two bytes carry the surface's x and z slope: 127 is level. */
     static int sloped(int props, float[] c) {
         float x = c == null ? 0 : (c[1] + c[3] - c[0] - c[2]) / 2, z = c == null ? 0 : (c[2] + c[3] - c[0] - c[1]) / 2;
         // no steeper than 0.8, or the tagged normal in rt.metal stops reading as water

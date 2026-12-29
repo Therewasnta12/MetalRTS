@@ -58,6 +58,8 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
     private final Cinematic cine = new Cinematic();
     private long context, colorHandle;
     private boolean rendered, inserted;
+    private int lamps;  // in this frame's list
+    private final ByteBuffer handMatrix = ByteBuffer.allocateDirect(64).order(ByteOrder.nativeOrder());
     private int generated;
     static final Emergency AUTO = new Emergency();
     private static String autoReason = "";
@@ -323,6 +325,23 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
             r += f * (i % base);
         }
         return r;
+    }
+
+    /** The first-person hand has just been drawn, over a cleared depth buffer: give it the sources' light. */
+    public static void hand(RenderTarget depth, Matrix4f invViewProj) {
+        var self = instance;
+        if (self == null || !self.rendered || self.lamps == 0 || Config.get("debug") != 0
+                || !Minecraft.getInstance().options.getCameraType().isFirstPerson()) return;
+        try {
+            var target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
+            // passing the textures flushes their pending clears
+            long context = SiliconRTSKit.submit(target.getColorTexture(), depth.getDepthTexture());
+            invViewProj.get(self.handMatrix);
+            Native.hand(context, SiliconRTSKit.colorTexture(target), SiliconRTSKit.depthTexture(depth), self.handMatrix);
+            SiliconRTSKit.endPass();
+        } catch (ReflectiveOperationException e) {
+            self.fail(e.toString());
+        }
     }
 
     /** Called just before the frame is copied to the screen. */
@@ -601,7 +620,7 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         put(cleanViewProj);
         put(prevCleanViewProj);
         put(cut ? 1 : 0, Math.floorMod(mesher.originX, 1024), mesher.originY, Math.floorMod(mesher.originZ, 1024));
-        int lamps = Config.on("lamps") ? Lamps.update(level, mesher.lamps, ctx.partialTick(), eyeX, eyeY, eyeZ,
+        lamps = Config.on("lamps") ? Lamps.update(level, mesher.lamps, ctx.partialTick(), eyeX, eyeY, eyeZ,
                 mesher.originX, mesher.originY, mesher.originZ) : 0;
         // reflections reuse last frame's picture, unless grading it twice would add up
         boolean ungraded = Config.get("exposure") == 100 && Config.get("saturation") == 100 && Config.get("contrast") == 100
@@ -613,7 +632,8 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         put(probe.getValue(EnvironmentAttributes.BLOCK_LIGHT_TINT, ctx.partialTick()), 1);
         put(probe.getValue(EnvironmentAttributes.AMBIENT_LIGHT_COLOR, ctx.partialTick()), 1);
         put(Config.get("restLight"), Config.get("glassRefl"), Config.pct("waterDepth"), Config.get("reflDenoise"));
-        put(Config.on("mfxDenoise") ? 1 : 0, recorded ? 1 : 0, 0, 0);
+        put(Config.on("mfxDenoise") ? 1 : 0, recorded ? 1 : 0, Config.on("lightFalloff") ? 1 : 0,
+                level.dimensionType().hasSkyLight() ? 1 : 0);
         prevCleanViewProj.set(cleanViewProj);
 
         prevViewProj.set(viewProj);

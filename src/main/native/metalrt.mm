@@ -23,6 +23,7 @@ static RtPipelines gPipes;
 // Passes a setting can leave off; their pipelines are built when first asked for. Everything else is built at startup.
 static NSArray<NSString *> *const kReflect = @[ @"reflectKernel", @"reflectClearKernel", @"reflectTilesKernel", @"reflectTemporalKernel", @"reflectBlurKernel" ];
 static NSArray<NSString *> *const kSun = @[ @"sunKernel" ];
+static NSArray<NSString *> *const kHand = @[ @"handPickKernel", @"handKernel" ];
 static NSArray<NSString *> *const kShadowMap = @[ @"shadowMapKernel" ];
 static NSArray<NSString *> *const kRoof = @[ @"roofKernel", @"precipKernel" ];
 static NSArray<NSString *> *const kMotion = @[ @"motionKernel", @"taaKernel", @"interpKernel" ];
@@ -114,13 +115,15 @@ static id<MTLRenderPipelineState> gDropPipe, gCrownPipe, gRingPipe;
 static const NSUInteger kFluidsAt = 3072, kFluidsMax = 32 + 16 * 80;  // in the constants buffer
 static const NSUInteger kGlassAt = 4608, kGlassMax = 64;  // glassOnScreen: how many, then a float4 each
 static_assert(kFluidsAt + kFluidsMax <= kGlassAt, "fluid and glass data overlap");
+static const NSUInteger kHolesAt = kGlassAt + 16 * (kGlassMax + 1), kHolesBytes = 16 * 32;  // leaf hole masks
+static uint8_t gHoles[kHolesBytes];
 static std::vector<float> gEntityVerts;  // posed entity quads, replaced every frame
 
 // gLight/gRefl: slots 0 and 1 are history, slot 2 is the raw trace
 static id<MTLTexture> gWave[2], gField, gCount[2];  // water simulation, denoiser history length
 static id<MTLTexture> gMotion[2], gWorld[2], gTaa[2], gFinal, gInterp;  // anti-aliasing and frame interpolation
 static std::vector<float> gEntityPrev;
-static Frame gExtra[9];  // up to three a frame: sky, in-between frame, restore
+static Frame gExtra[12];  // up to four a frame: sky, hand, in-between frame, restore
 static const int INFO = 192, DEBUG_VIEW = 48 + 9 * 4;  // p4.x
 static std::atomic<float> gInterpMs{0};  // index of info.x in the uniforms, set below
 static int gExtraIdx = 0, gStreak = 0;  // frames in a row with usable motion
@@ -183,7 +186,7 @@ static void warmUp(NSData *metallib, bool reflections) {
     if (gWarmError) return;
     NSMutableArray<NSString *> *core = [NSMutableArray new];
     NSMutableSet<NSString *> *optional = [NSMutableSet new];
-    for (NSArray *group in @[ kReflect, kSun, kShadowMap, kRoof, kMotion, kCamera, kDenoiser ]) [optional addObjectsFromArray:group];
+    for (NSArray *group in @[ kReflect, kSun, kShadowMap, kRoof, kMotion, kCamera, kDenoiser, kHand ]) [optional addObjectsFromArray:group];
     for (NSString *name in gPipes.library.functionNames)
         // splashes are drawn, see makeSplashPipes
         if ([gPipes.library newFunctionWithName:name].functionType == MTLFunctionTypeKernel && ![optional containsObject:name])
@@ -222,7 +225,7 @@ static NSString *setup(id<MTLDevice> device) {
     for (Frame &f : gFrames) {
         f.allocator = [device newCommandAllocator];
         f.cb = [device newCommandBuffer];
-        f.constants = [device newBufferWithLength:kGlassAt + 16 * (kGlassMax + 1) options:MTLResourceStorageModeShared];
+        f.constants = [device newBufferWithLength:kHolesAt + kHolesBytes options:MTLResourceStorageModeShared];
         f.resident = [device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&err];
         if (!f.allocator || !f.cb || !f.constants || !f.resident) return @"could not create Metal 4 objects";
         for (int i = 0; i < 6; i++) ((int *)((char *)f.constants.contents + 1024))[i * 4] = kConstants[i];
@@ -389,7 +392,21 @@ static void buildScene(id<MTLCommandBuffer> cb) {
     id<MTLBuffer> data = [gDevice newBufferWithBytes:gPendingQuads.data() length:gPendingQuads.size() * 4 options:MTLResourceStorageModeShared];
     if (!accel || !topScratch || !scratch || !data) return;
 
-    if (gProfile) sample("count.blasBuilt", targets.count), sample("count.sections", used.count);
+    if (gProfile) {
+        double blasBytes = 0, built = 0, quads[3] = {0, 0, 0};
+        for (id<MTLAccelerationStructure> a in used) blasBytes += a.allocatedSize;
+        for (id<MTLAccelerationStructure> a in targets) built += a.allocatedSize;
+        for (size_t i = 0; i < count; i++) {
+            const int32_t *s = &gPendingSections[i * kSection];
+            quads[0] += s[8], quads[1] += s[9], quads[2] += s[4] - s[8] - s[9];
+        }
+        sample("count.blasBuilt", targets.count), sample("count.instances", used.count);
+        sample("count.sections", next.size());
+        sample("count.tris.solid", quads[0] * 2), sample("count.tris.glass", quads[1] * 2), sample("count.tris.water", quads[2] * 2);
+        sample("mem.blas.MB", blasBytes / 1048576), sample("mem.tlas.MB", accel.allocatedSize / 1048576.0);
+        sample("mem.scratch.MB", (scratch.length + topScratch.length) / 1048576.0);
+        sample("mem.quads.MB", data.length / 1048576.0), sample("alloc.blas.MB", built / 1048576);
+    }
     if (targets.count) {
         id<MTLAccelerationStructureCommandEncoder> enc = [cb accelerationStructureCommandEncoder];
         for (NSUInteger i = 0; i < targets.count; i++)
@@ -875,6 +892,15 @@ extern "C" JNIEXPORT void JNICALL JNI(setScene)(JNIEnv *env, jclass, jobject ver
 extern "C" JNIEXPORT void JNICALL JNI(setLights)(JNIEnv *env, jclass, jobject lights, jint count) {
     float *v = (float *)env->GetDirectBufferAddress(lights);
     gLights.assign(v, v + (size_t)count * 8);
+    // the source colours are sRGB; lighting adds up in linear light. Hue is decoded, strength kept.
+    for (size_t i = 0; i < gLights.size(); i += 8) {
+        float *c = &gLights[i + 4], most = MAX(c[0], MAX(c[1], c[2]));
+        for (int k = 0; most > 0 && k < 3; k++) c[k] = most * powf(c[k] / most, 2.2f);
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL JNI(setHoles)(JNIEnv *env, jclass, jobject masks) {
+    memcpy(gHoles, env->GetDirectBufferAddress(masks), kHolesBytes);
 }
 
 extern "C" JNIEXPORT void JNICALL JNI(setFluids)(JNIEnv *env, jclass, jobject data, jint bytes) {
@@ -892,7 +918,7 @@ extern "C" JNIEXPORT void JNICALL JNI(setEntities)(JNIEnv *env, jclass, jobject 
 static bool submitExtra(id<MTL4CommandQueue> queue, NSArray<id<MTLTexture>> *textures,
                         void (^encode)(id<MTL4ComputeCommandEncoder>, Frame &),
                         std::atomic<float> *timing = nullptr, const float *cine = nullptr) {
-    Frame &f = gExtra[gExtraIdx = (gExtraIdx + 1) % 9];
+    Frame &f = gExtra[gExtraIdx = (gExtraIdx + 1) % 12];
     if (f.done && ![gFrameDone waitUntilSignaledValue:f.done timeoutMS:4000]) return false;
     if (gProfile) collect(f);
     [f.allocator reset];
@@ -925,6 +951,62 @@ static bool submitExtra(id<MTL4CommandQueue> queue, NSArray<id<MTLTexture>> *tex
     f.done = ++gFrameValue;
     [queue signalEvent:gFrameDone value:f.done];
     return true;
+}
+
+// Lamp light on the first-person hand, which the renderer draws after our frame. invViewProj is the hand's own.
+extern "C" JNIEXPORT void JNICALL JNI(hand)(JNIEnv *env, jclass, jlong mrContext, jlong colorHandle, jlong depthHandle,
+                                            jobject invViewProj) {
+    @autoreleasepool {
+        id<MTLTexture> color = (__bridge id<MTLTexture>)(void *)colorHandle;
+        id<MTLTexture> depth = (__bridge id<MTLTexture>)(void *)depthHandle;
+        id<MTLBuffer> world = gFrames[gFrame].constants;  // the uniforms as this frame's passes saw them
+        if (!color || !depth || !gAccel || !gOut || color.width != gOut.width || color.height != gOut.height ||
+            color.pixelFormat != gOut.pixelFormat || depth.width != color.width || depth.height != color.height ||
+            !gPipes.want(kHand) || gPipes.error(kHand)) return;
+        if (!(color.usage & depth.usage & MTLTextureUsageShaderRead)) {
+            static bool said = false;
+            if (!said) NSLog(@"MetalRT: the hand's textures cannot be read by a shader"), said = true;
+            return;
+        }
+        id<MTL4CommandQueue> queue = frameQueueOf(mrContext, color.device);
+        if (!queue) return;
+        matrix_float4x4 matrix;
+        memcpy(&matrix, env->GetDirectBufferAddress(invViewProj), sizeof(matrix));
+        id<MTLBuffer> lights = [gDevice newBufferWithBytes:gLights.data() length:gLights.size() * 4
+                                                   options:MTLResourceStorageModeShared];
+        id<MTLBuffer> picked = [gDevice newBufferWithLength:16 + 8 * 32 options:MTLResourceStorageModePrivate];
+        id<MTLBuffer> quads = gQuads;
+        id<MTLAccelerationStructure> accel = gAccel;
+        NSArray *textures = @[ color, depth, gOut ];
+        submitExtra(queue, textures, ^(id<MTL4ComputeCommandEncoder> enc, Frame &f) {
+            memcpy(f.constants.contents, world.contents, 1024);
+            memcpy(f.constants.contents, &matrix, sizeof(matrix));
+            f.keep = @[ textures, lights, picked, quads, accel, gUsed, gSceneResident ];
+            [f.resident addAllocation:lights];
+            [f.resident addAllocation:picked];
+            [f.resident addAllocation:quads];
+            [f.resident commit];
+            [f.cb useResidencySet:gSceneResident];
+            [gTable setAddress:f.constants.gpuAddress atIndex:0];
+            [gTable setResource:accel.gpuResourceID atBufferIndex:1];
+            [gTable setAddress:quads.gpuAddress atIndex:3];
+            [gTable setAddress:picked.gpuAddress atIndex:5];
+            [gTable setAddress:lights.gpuAddress atIndex:7];
+            [gTable setTexture:color.gpuResourceID atIndex:0];
+            [gTable setTexture:depth.gpuResourceID atIndex:1];
+            [gTable setTexture:gOut.gpuResourceID atIndex:2];
+            [enc setArgumentTable:gTable];
+            stamp(enc, f, "start");
+            [enc setComputePipelineState:gPipes.get(@"handPickKernel")];
+            [enc dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+            barrier(enc);
+            [enc setComputePipelineState:gPipes.get(@"handKernel")];
+            [enc dispatchThreads:MTLSizeMake(color.width, color.height, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+            barrier(enc);
+            copy(enc, @[ gOut ], @[ color ]);
+            stamp(enc, f, "hand");
+        });
+    }
 }
 
 // Replaces the finished picture with the in-between frame; the finished one is kept for restore().
@@ -1004,7 +1086,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(release)(JNIEnv *, jclass) {
         // Metal 4 retains nothing: wait, without blocking, until the last frame using these is done
         if (gFrameDone && gFrameDone.signaledValue < gFrameValue) return false;
         for (Frame *frames : {gFrames, gExtra})
-            for (int i = 0; i < (frames == gFrames ? 3 : 9); i++) {
+            for (int i = 0; i < (frames == gFrames ? 3 : 12); i++) {
                 frames[i].keep = nil;
                 [frames[i].resident removeAllAllocations];
                 [frames[i].resident commit];
@@ -1265,6 +1347,9 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         id<MTLAccelerationStructure> entities = buildEntities(build);
         if (gEntityVerts.empty()) placeholder = true;
         u[103] = gGlass;  // p8.w
+        simd_float3 lo = simd_make_float3(1e9f, 1e9f, 1e9f), hi = -lo;
+        for (const Box &b : gGlassBoxes) lo = simd_min(lo, b.lo), hi = simd_max(hi, b.hi);
+        for (int i = 0; i < 3; i++) u[220 + i] = lo[i] - 0.01f, u[224 + i] = hi[i] + 0.01f;  // glassLo, glassHi: panes are flat
         if (gLights.empty()) gLights.assign(8, 0.0f);  // never zero length; the uniforms say how many count
         id<MTLBuffer> lights = [gDevice newBufferWithBytes:gLights.data() length:gLights.size() * 4
                                                    options:MTLResourceStorageModeShared];
@@ -1293,6 +1378,7 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         memcpy((char *)f.constants.contents + CINE_AT, k, sizeof(k));
         gFluids.resize(kFluidsMax / 4);
         memcpy((char *)f.constants.contents + kFluidsAt, gFluids.data(), kFluidsMax);
+        memcpy((char *)f.constants.contents + kHolesAt, gHoles, kHolesBytes);
         gWidth = color.width;
         gHeight = color.height;
 
@@ -1354,6 +1440,7 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         [gTable setAddress:lights.gpuAddress atIndex:7];
         [gTable setAddress:f.constants.gpuAddress + CINE_AT atIndex:8];
         [gTable setAddress:f.constants.gpuAddress + kFluidsAt atIndex:9];
+        [gTable setAddress:f.constants.gpuAddress + kHolesAt atIndex:12];
 
         stamp(enc, f, "start");
         copy(enc, @[ color, depth ], @[ gColor, gDepth ]);

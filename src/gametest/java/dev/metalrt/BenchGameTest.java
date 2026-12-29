@@ -15,7 +15,7 @@ public class BenchGameTest implements FabricClientGameTest {
 
     @Override
     public void runTest(ClientGameTestContext context) {
-        if (System.getenv("METALRT_PROFILE") == null || "mesh".equals(System.getenv("METALRT_BENCH")) || System.getenv("METALRT_CINE") != null && System.getenv("METALRT_BENCH") == null) return;
+        if (System.getenv("METALRT_PROFILE") == null || "mesh".equals(System.getenv("METALRT_BENCH")) || "colour".equals(System.getenv("METALRT_BENCH")) || System.getenv("METALRT_CINE") != null && System.getenv("METALRT_BENCH") == null) return;
         boolean delay = "delay".equals(System.getenv("METALRT_BENCH"));
         apply(delay ? "emAuto=0" : BASE);  // the delay test runs at the settings a new install gets
         context.getInput().resizeWindow(1708, 960);
@@ -91,6 +91,10 @@ public class BenchGameTest implements FabricClientGameTest {
                 delay(context, server);
                 return;
             }
+            if ("sustained".equals(only)) {
+                sustained(context, server);
+                return;
+            }
             context.waitTicks(200);
             // water, glass and metal in view, so every effect has something to do
             server.runCommand("execute positioned 0 0 14 positioned over world_surface run fill ~-8 ~-1 ~-4 ~8 ~-1 ~8 minecraft:water");
@@ -136,6 +140,44 @@ public class BenchGameTest implements FabricClientGameTest {
         measure(context, "half resolution");
         apply("renderScale=2");
         withoutRt(context, "defaults");
+    }
+
+    /**
+     * Where the sustained GPU time comes from: windows while unseen terrain loads, then settled, then how each pass grows with
+     * the ray traced distance, then whether leaving and coming back costs more than the first visit. Same camera throughout.
+     */
+    private static void sustained(ClientGameTestContext context, TestServerContext server) {
+        String view = "tp @a 4000 110 4000 0 25";  // never loaded before this
+        server.runCommand(view);
+        context.runOnClient(mc -> Native.profile());
+        for (int i = 0; i < 8; i++) window(context, "load " + i, 40);
+        context.waitTicks(400);
+        window(context, "settled", 200);
+        for (int distance : new int[] { 2, 4, 8 })
+            for (int far : new int[] { 0, 2 }) {
+                apply("distance=" + distance + " farRt=" + far);
+                context.waitTicks(300);
+                window(context, "distance " + distance + " farRt " + far, 160);
+            }
+        apply("distance=10 farRt=2");
+        context.waitTicks(300);
+        server.runCommand("tp @a 4000 110 4000 0 80");  // no sky: unloaded terrain is cheap partly because it is sky
+        context.waitTicks(100);
+        window(context, "ground only", 160);
+        server.runCommand("tp @a -4000 110 -4000 0 25");
+        context.waitTicks(400);
+        server.runCommand(view);
+        context.waitTicks(600);
+        window(context, "returned", 200);
+        apply("enabled=0");
+        context.waitTicks(100);
+        window(context, "without ray tracing", 160);
+        apply("enabled=1");
+    }
+
+    private static void window(ClientGameTestContext context, String name, int ticks) {
+        context.waitTicks(ticks);
+        context.runOnClient(mc -> System.out.println("BENCH " + name + " fps=" + mc.getFps() + "\n" + Native.profile() + "END"));
     }
 
     /**
