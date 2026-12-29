@@ -54,22 +54,25 @@ public class BenchGameTest implements FabricClientGameTest {
                 buildHall(context, server);
                 for (boolean full : new boolean[] { false, true })
                     for (boolean vsync : new boolean[] { true, false })
-                        for (int on : new int[] { 0, 1 }) {
+                        for (int on : new int[] { 0, 1 })
+                        for (int mfx : new int[] { 0, 1 }) {
                             context.runOnClient(mc -> {
                                 mc.options.fullscreen().set(full);
                                 mc.options.enableVsync().set(vsync);
                             });
-                            apply("frameGen=" + on);
+                            apply("frameGen=" + on + " mfxDenoise=" + mfx);
                             context.waitTicks(40);
                             context.runOnClient(mc -> metalRender("nSetPresentationDiagnostics", true));
                             int before = context.computeOnClient(mc -> MetalRT.generatedFrames());
+                            context.runOnClient(mc -> Native.profile());  // drop the warm-up
                             long start = System.nanoTime();
                             context.waitTicks(80);
                             double s = (System.nanoTime() - start) / 1e9;
-                            System.out.printf("INTERP fullscreen=%b vsync=%b on=%d fps=%d generated/s=%.1f %s%n", full, vsync, on,
+                            System.out.printf("INTERP fullscreen=%b vsync=%b on=%d mfx=%d fps=%d generated/s=%.1f %s%n%s%n", full, vsync, on, mfx,
                                     context.computeOnClient(mc -> mc.getFps()),
                                     (context.computeOnClient(mc -> MetalRT.generatedFrames()) - before) / s,
-                                    context.computeOnClient(mc -> metalRender("nPresentationReport")));
+                                    context.computeOnClient(mc -> metalRender("nPresentationReport")),
+                                    context.computeOnClient(mc -> Native.profile()));
                         }
                 context.runOnClient(mc -> mc.options.fullscreen().set(false));
                 return;

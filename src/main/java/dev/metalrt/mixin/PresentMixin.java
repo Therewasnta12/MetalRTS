@@ -30,7 +30,9 @@ public class PresentMixin {
     private void metalrt$after(boolean advance, CallbackInfo ci) {
         if (!MetalRT.afterPresent()) return;
         try {
+            long start = System.nanoTime();
             windowSurface.acquireNextTexture();
+            MetalRT.acquiredSecond(start);
             var encoder = RenderSystem.getDevice().createCommandEncoder();
             windowSurface.blitFromTexture(encoder, gameRenderer.mainRenderTarget().getColorTextureView());
             encoder.submit();

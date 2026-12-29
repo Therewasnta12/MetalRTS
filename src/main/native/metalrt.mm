@@ -1020,6 +1020,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(interpolate)(JNIEnv *, jclass, jlong m
         int cur = gIdx, old = gIdx ^ 1;
         NSArray *textures = @[ color, gFinal, gInterp, gWorld[cur], gWorld[old], gMotion[cur], gMotion[old] ];
         return submitExtra(queue, textures, ^(id<MTL4ComputeCommandEncoder> enc, Frame &f) {
+            stamp(enc, f, "start");
             copy(enc, @[ color ], @[ gFinal ]);
             for (NSUInteger i = 0; i < 6; i++) {
                 id<MTLTexture> t = @[ gFinal, gWorld[cur], gWorld[old], gMotion[cur], gMotion[old], gInterp ][i];
@@ -1030,6 +1031,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(interpolate)(JNIEnv *, jclass, jlong m
             [enc dispatchThreads:MTLSizeMake(color.width, color.height, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
             barrier(enc);
             copy(enc, @[ gInterp ], @[ color ]);
+            stamp(enc, f, "interp.pass");
         }, &gInterpMs);
     }
 }
@@ -1040,7 +1042,9 @@ extern "C" JNIEXPORT void JNICALL JNI(restore)(JNIEnv *, jclass, jlong mrContext
         id<MTL4CommandQueue> queue = color ? frameQueueOf(mrContext, color.device) : nil;
         if (!queue || !gFinal) return;
         submitExtra(queue, @[ color, gFinal ], ^(id<MTL4ComputeCommandEncoder> enc, Frame &f) {
+            stamp(enc, f, "start");
             copy(enc, @[ gFinal ], @[ color ]);
+            stamp(enc, f, "restore.pass");
         });
     }
 }
