@@ -16,7 +16,8 @@ public class BenchGameTest implements FabricClientGameTest {
     @Override
     public void runTest(ClientGameTestContext context) {
         if (System.getenv("METALRT_PROFILE") == null || "mesh".equals(System.getenv("METALRT_BENCH")) || System.getenv("METALRT_CINE") != null && System.getenv("METALRT_BENCH") == null) return;
-        apply(BASE);
+        boolean delay = "delay".equals(System.getenv("METALRT_BENCH"));
+        apply(delay ? "emAuto=0" : BASE);  // the delay test runs at the settings a new install gets
         context.getInput().resizeWindow(1708, 960);
         context.runOnClient(mc -> {
             mc.options.renderDistance().set(8);
@@ -86,6 +87,10 @@ public class BenchGameTest implements FabricClientGameTest {
                 matrix(context, server);
                 return;
             }
+            if (delay) {
+                delay(context, server);
+                return;
+            }
             context.waitTicks(200);
             // water, glass and metal in view, so every effect has something to do
             server.runCommand("execute positioned 0 0 14 positioned over world_surface run fill ~-8 ~-1 ~-4 ~8 ~-1 ~8 minecraft:water");
@@ -115,6 +120,22 @@ public class BenchGameTest implements FabricClientGameTest {
             }
             report(context, "moving");
         }
+    }
+
+    /** Does CPU time before the send change the frame time? METALRT_BENCH=delay. */
+    private static void delay(ClientGameTestContext context, TestServerContext server) {
+        context.waitTicks(200);
+        server.runCommand("execute positioned 0 0 0 positioned over world_surface run tp @a ~ ~9 ~ 0 24");
+        context.waitTicks(500);
+        for (int ms : new int[] { 0, 5, 10, 25, 0 }) {  // 0 twice: how far the machine drifted
+            Native.delayMs = ms;
+            measure(context, "defaults delay " + ms);
+        }
+        Native.delayMs = 0;
+        apply("renderScale=1");
+        measure(context, "half resolution");
+        apply("renderScale=2");
+        withoutRt(context, "defaults");
     }
 
     /**

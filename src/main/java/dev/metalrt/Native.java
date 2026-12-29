@@ -62,7 +62,10 @@ final class Native {
 
     static final boolean PROFILE = System.getenv("METALRT_PROFILE") != null;
 
-    private static native void sample(String name, double ms);
+    static native void sample(String name, double ms);
+
+    /** Profiling only: CPU milliseconds burnt before the frame is sent, to test whether CPU time sets the frame time. */
+    static volatile int delayMs;
 
     /** Adds the CPU time since start (System.nanoTime) to the profile. */
     static void timed(String name, long start) {

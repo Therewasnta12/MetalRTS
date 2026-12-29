@@ -1492,12 +1492,15 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
 
         MTL4CommitOptions *options = [MTL4CommitOptions new];
         double committed = now();
+        // 1 when the last frame's RT work was still unfinished: the GPU is behind, so sending this one sooner gains nothing
+        if (gProfile) sample("queue.previousPending", gFrameDone.signaledValue < gFrames[(gFrame + 2) % 3].done);
         std::string shaders = variant();
         [options addFeedbackHandler:^(id<MTL4CommitFeedback> done) {
             if (gProfile) sample("latency.commit-to-done", now() - committed);  // queueing included
             if (done.error) fprintf(stderr, "MetalRT: %s\n", done.error.localizedDescription.UTF8String);
             gGpuMs = (float)((done.GPUEndTime - done.GPUStartTime) * 1000);
             if (gProfile) {
+                sample("latency.commit-to-start", done.GPUStartTime * 1000 - committed);  // same clock as now()
                 static double lastEnd = 0, lastStart = 0;  // seconds, GPU clock
                 sample(shaders + "total.commit", gGpuMs);
                 sample("mem.metal.MB", gDevice.currentAllocatedSize / 1048576.0);  // the whole game's
