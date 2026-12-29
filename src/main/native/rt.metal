@@ -34,7 +34,7 @@ struct Uniforms {
     float4 blockLight;  // the same for full block light
     float4 ambient;
     float4 p12;         // share of frames settled light rests, glass reflections, water absorption, reflections are averaged over frames
-    float4 p13;         // x 1 = MetalFX denoises bounce and lamp light, y 1 = exclusive lighting
+    float4 p13;         // x 1 = MetalFX denoises bounce and lamp light, y 1 = exclusive lighting, z 1 = realistic lamp falloff
 };
 
 // Sky, weather and camera effects; mirrors MetalRT.fillCine
@@ -394,6 +394,10 @@ struct Bound {  // everything lighting needs, handed down as one
     texture2d<float, access::sample> skyMap;
 };
 
+// A bounce ray that leaves the scene has found the sky only where vanilla says sky light gets to: deep in a cave it has
+// merely run out of length. Full from level 4 of 15.
+static float skyReach(uint lightmap) { return saturate((lightmap >> 4) / 4.0); }
+
 static bool sunUp(constant Uniforms& u) { return u.sunColor.w > 0.5; }
 
 // Sunlight arriving at a point: a is its visibility. Stained glass turns it into coloured light in rgb instead, which
@@ -423,7 +427,9 @@ static float3 lampLight(Bound b, float3 p, float3 n, bool flat_, int samples, th
         if (d2 >= range2) continue;
         float window = 1 - d2 * d2 / (range2 * range2);
         float facing = flat_ ? 0.7 : saturate((dot(n, to) / sqrt(max(d2, 1e-4)) + 0.15) / 1.15);
-        float3 c = b.lamps[i].col.rgb * (facing * window * window * 1.6 / (1 + d2 * 0.1));
+        // realistic: closer to the inverse square of a small flame, brighter near it and dimmer far off
+        float fall = b.u.p13.z > 0.5 ? 2.4 / (1 + d2 * 0.2) : 1.6 / (1 + d2 * 0.1);
+        float3 c = b.lamps[i].col.rgb * (facing * window * window * fall);
         float w = max3(c.x, c.y, c.z);
         if (w < 0.004) continue;
         total += w;
@@ -474,14 +480,14 @@ static float3 leaving(Bound b, float3 p, Hit h, float4 arriving) {
 
 // One new sample of the light arriving at a face: sun, one listed light, and one ray onwards. That ray reads the
 // face it lands on, so light keeps bouncing from frame to frame at the price of one bounce.
-static float4 gather(Bound b, float3 p, float3 n, thread uint& seed) {
+static float4 gather(Bound b, float3 p, float3 n, float open, thread uint& seed) {
     float seen;
     float4 got = float4(lampLight(b, p, n, false, 1, seed, seen), 0) + sunArriving(b, p, n);
     if (b.u.p0.x > 1) {
         float3 rd = cosineDir(n, float2(rnd(seed), rnd(seed)));
         Hit h = trace(b.s, p, rd, 32, SOLID);
         float3 kept = glassTint(b.s, b.u.p8.w, p, rd, h.hit ? h.t : 32);
-        if (!h.hit) got.rgb += sky(b.u, b.cine, b.skyMap, rd) * kept;
+        if (!h.hit) got.rgb += sky(b.u, b.cine, b.skyMap, rd) * kept * open;
         else {
             float3 q = p + rd * h.t;
             weathered(b.cine, q - b.u.camOff.xyz, h);
@@ -502,7 +508,7 @@ static float4 arrivingAt(Bound b, float3 p, Hit h, bool2 measure, thread uint& s
     float count = at >= 0 ? b.cells[at].count : 0;
     float4 known = count >= 4 ? float4(half4(b.cells[at].light)) : float4(0);
     if (count >= 4 && !(count < 32 ? measure.x : measure.y)) return known;
-    float4 fresh = gather(b, p + h.n * 0.01, h.n, seed);
+    float4 fresh = gather(b, p + h.n * 0.01, h.n, skyReach(h.lightmap), seed);
     if (at >= 0 && all(isfinite(fresh))) {
         device Cell& c = b.cells[at];
         for (int i = 0; i < 4; i++) atomic_fetch_add_explicit(&c.sum[i], uint(fresh[i] * 1024 + 0.5), memory_order_relaxed);
@@ -1057,7 +1063,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
         if (bounces == 0) continue;
         float3 kept = glassTint(s, u.p8.w, o, rd, h.hit ? h.t : 32) * through;
         if (!h.hit) {
-            gi += sky(u, cine, skyMap, rd) * kept;
+            gi += sky(u, cine, skyMap, rd) * kept * (surf.hit ? skyReach(surf.lightmap) : 1);
             continue;
         }
         weathered(cine, o + rd * h.t - u.camOff.xyz, h);

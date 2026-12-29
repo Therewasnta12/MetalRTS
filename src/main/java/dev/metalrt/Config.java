@@ -143,6 +143,7 @@ final class Config {
 
         section = "Colored lights";
         toggle("lamps", "Colored dynamic lights", true, "Every light source, held ones too, lights and shadows in its own colour.");
+        toggle("lightFalloff", "Realistic light falloff", true, "Lamps and torches are brighter up close and fade sooner.");
         slider("lampLimit", "Light source limit", 16, 256, 64, "", "The ones nearest you. Lower is slightly faster.");
         slider("lampShadows", "Light samples per pixel", 1, 4, 2, "", "Shadow rays towards light sources. Less noise, slower.");
 
