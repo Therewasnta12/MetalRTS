@@ -71,18 +71,12 @@ final class SettingsScreen extends Screen {
                 onClose();
                 return;
             }
-            if (event.equals("failed")) {
-                MetalRT.LOG.warn("The settings window failed, using the plain menu");
-                glass = false;
-                GlassMenu.close();
-                return;
-            }
             changed |= apply(event);
         }
         if (changed || !emergency.equals(emergency())) GlassMenu.update(emergency = emergency(), ask);
     }
 
-    /** Applies one click; true when the window has to be sent the values again. */
+    /** Applies one click; true when the menu has to be sent the values again. */
     private static boolean apply(String event) {
         if (event.equals("emergency")) {
             MetalRT.toggleEmergency();
@@ -96,12 +90,12 @@ final class SettingsScreen extends Screen {
                 || Config.adaptive() && Config.PRIMARY.contains(pair[0]);
     }
 
-    /** Whether the menu is drawn here because the window could not run. */
+    /** Whether the menu is drawn here because the glass one could not load. */
     boolean plain() {
         return !glass;
     }
 
-    // for when the game, not the window, has the keyboard
+    // for the plain menu; the glass one takes these keys itself
     @Override
     public boolean keyPressed(KeyEvent event) {
         if (event.key() == InputConstants.KEY_I) {
@@ -274,7 +268,7 @@ final class SettingsScreen extends Screen {
     public void removed() {
         if (glass) {
             for (String event : GlassMenu.close()) {
-                if (!event.equals("done") && !event.equals("failed")) apply(event);
+                if (!event.equals("done")) apply(event);
             }
         }
         Config.save();

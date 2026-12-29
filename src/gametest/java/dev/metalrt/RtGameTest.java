@@ -20,7 +20,7 @@ public class RtGameTest implements FabricClientGameTest {
         if (gate.open) throw new AssertionError("held at half the refresh rate, the gate must close");
     }
 
-    /** Y flips ray tracing, I opens the settings window, and a broken window leaves the plain menu. */
+    /** Y flips ray tracing, I opens the settings menu, and a broken one leaves the plain menu. */
     private static void keys(ClientGameTestContext context) {
         int before = Config.chosen("enabled");
         context.getInput().pressKey(InputConstants.KEY_Y);
@@ -31,20 +31,18 @@ public class RtGameTest implements FabricClientGameTest {
         context.waitTicks(20);
         context.runOnClient(mc -> {
             if (!(mc.gui.screen() instanceof SettingsScreen screen) || screen.plain() || !GlassMenu.running())
-                throw new AssertionError("I did not open the settings window");
+                throw new AssertionError("I did not open the settings menu");
             mc.gui.setScreen(null);
-            if (GlassMenu.running()) throw new AssertionError("Settings window outlived its screen");
+            if (GlassMenu.running()) throw new AssertionError("Settings menu outlived its screen");
         });
-        var app = GlassMenu.app;
-        GlassMenu.app = java.nio.file.Path.of("/usr/bin/false");
+        GlassMenu.broken = true;
         context.getInput().pressKey(InputConstants.KEY_I);
         context.waitTicks(20);
         context.runOnClient(mc -> {
             if (!(mc.gui.screen() instanceof SettingsScreen screen) || !screen.plain())
-                throw new AssertionError("A failed window did not fall back to the plain menu");
+                throw new AssertionError("A failed menu did not fall back to the plain menu");
             mc.gui.setScreen(null);
         });
-        GlassMenu.app = app;
         GlassMenu.broken = false;
     }
 

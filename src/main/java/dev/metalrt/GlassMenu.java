@@ -5,101 +5,93 @@ import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
-import java.io.IOException;
 import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
-import java.util.Queue;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.TimeUnit;
 
-/**
- * The Liquid Glass settings window, a helper app built from settings.swift. It is its own process so macOS draws
- * current controls: inside the game, Java's old SDK gets old-style ones. If it cannot run, the screen draws itself.
- */
+import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_BOOLEAN;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
+
+/** The Liquid Glass settings menu (settings.swift), drawn inside the game window. If it cannot load, the screen draws itself. */
 final class GlassMenu {
-    /** Replaced by the game test to check the fallback. */
-    static Path app;
-    private static final Queue<String> EVENTS = new ConcurrentLinkedQueue<>();
-    private static Process window;
-    private static Thread reader;
+    private static MethodHandle open, update, poll, close;
+    private static final MemorySegment EVENTS = Arena.global().allocate(4096);
+
+    /** Set when the menu cannot load; the game test sets it to check the fallback. */
     static boolean broken;
+    private static boolean running;
 
     static boolean running() {
-        return window != null && window.isAlive();
+        return running;
+    }
+
+    static {
+        try (InputStream in = GlassMenu.class.getResourceAsStream("/libmetalrtui.dylib")) {
+            Path lib = Files.createTempFile("libmetalrtui", ".dylib");
+            lib.toFile().deleteOnExit();
+            Files.copy(in, lib, StandardCopyOption.REPLACE_EXISTING);
+            SymbolLookup symbols = SymbolLookup.libraryLookup(lib, Arena.global());
+            Linker linker = Linker.nativeLinker();
+            update = linker.downcallHandle(symbols.findOrThrow("mrtui_update"), FunctionDescriptor.ofVoid(ADDRESS));
+            poll = linker.downcallHandle(symbols.findOrThrow("mrtui_poll"), FunctionDescriptor.ofVoid(ADDRESS, JAVA_LONG));
+            close = linker.downcallHandle(symbols.findOrThrow("mrtui_close"), FunctionDescriptor.ofVoid());
+            open = linker.downcallHandle(symbols.findOrThrow("mrtui_open"), FunctionDescriptor.of(JAVA_BOOLEAN, ADDRESS));
+        } catch (Exception e) {
+            MetalRT.LOG.warn("No Liquid Glass menu, using the plain one", e);
+            broken = true;
+        }
     }
 
     static boolean open(String emergency, boolean ask) {
         if (broken) return false;
-        try {
-            if (window == null) start();
-        } catch (IOException e) {
-            MetalRT.LOG.warn("No Liquid Glass menu, using the plain one", e);
-            broken = true;
-            return false;
+        try (Arena arena = Arena.ofConfined()) {
+            return running = (boolean) open.invokeExact(arena.allocateFrom(state(emergency, ask)));
+        } catch (Throwable e) {
+            throw new IllegalStateException(e);
         }
-        update(emergency, ask);
-        return true;
-    }
-
-    private static void start() throws IOException {
-        if (app == null) {
-            Path file = Files.createTempFile("metalrt-ui", "");
-            file.toFile().deleteOnExit();
-            try (InputStream in = GlassMenu.class.getResourceAsStream("/metalrt-ui")) {
-                if (in == null) throw new IOException("metalrt-ui missing from jar");
-                Files.copy(in, file, StandardCopyOption.REPLACE_EXISTING);
-            }
-            if (!file.toFile().setExecutable(true)) throw new IOException("Cannot run " + file);
-            app = file;
-        }
-        EVENTS.clear();
-        Process process = window = new ProcessBuilder(app.toString()).redirectError(ProcessBuilder.Redirect.INHERIT).start();
-        reader = Thread.ofPlatform().daemon().start(() -> {
-            process.inputReader(StandardCharsets.UTF_8).lines().forEach(EVENTS::add);
-            // queued after the last click, so nothing is lost
-            EVENTS.add(process.onExit().join().exitValue() == 0 ? "done" : "failed");
-        });
     }
 
     static void update(String emergency, boolean ask) {
-        try {
-            window.getOutputStream().write((state(emergency, ask) + "\n").getBytes(StandardCharsets.UTF_8));
-            window.getOutputStream().flush();
-        } catch (IOException e) {
-            MetalRT.LOG.warn("The settings window stopped listening", e); // the reader reports how it ended
+        try (Arena arena = Arena.ofConfined()) {
+            update.invokeExact(arena.allocateFrom(state(emergency, ask)));
+        } catch (Throwable e) {
+            throw new IllegalStateException(e);
         }
     }
 
-    /** Clicks since the last call: "key=value", "emergency", "done", or "failed" if the window broke. */
+    /** Clicks since the last call: "key=value", "emergency" or "done". */
     static String[] poll() {
-        List<String> events = new ArrayList<>();
-        for (String line; (line = EVENTS.poll()) != null; ) events.add(line);
-        if (events.contains("failed")) broken = true;
-        return events.toArray(String[]::new);
+        try {
+            poll.invokeExact(EVENTS, EVENTS.byteSize());
+        } catch (Throwable e) {
+            throw new IllegalStateException(e);
+        }
+        String events = EVENTS.getString(0);
+        return events.isEmpty() ? new String[0] : events.split("\n");
     }
 
-    /** Closes the window and returns the clicks not yet polled. */
+    /** Removes the menu and returns the clicks not yet polled. */
     static String[] close() {
-        if (window == null) return new String[0];
-        try {
-            window.getOutputStream().close(); // the window exits
-        } catch (IOException e) {
-            window.destroy();
-        }
-        try {
-            if (!window.waitFor(1, TimeUnit.SECONDS)) window.destroy();
-            reader.join(1000);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        window = null;
         List<String> rest = new ArrayList<>();
-        for (String line; (line = EVENTS.poll()) != null; ) rest.add(line);
+        if (!running) return new String[0];
+        for (String[] more; (more = poll()).length > 0; ) Collections.addAll(rest, more);
+        try {
+            close.invokeExact();
+        } catch (Throwable e) {
+            throw new IllegalStateException(e);
+        }
+        running = false;
         return rest.toArray(String[]::new);
     }
 
