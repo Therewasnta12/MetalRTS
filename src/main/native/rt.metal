@@ -1241,7 +1241,8 @@ static float3 reflected(Bound b, depth2d<float, access::read> depthTex, texture2
         else col = b.cine.sky.x > 0.5 ? toDisplay(b.skyMap.sample(panorama, skyUv(rd)).rgb) : u.skyColor.rgb;
         col = toLinear(col);
     }
-    return col;
+    // a mirrored ray through stained glass takes its colour, as sunlight and lamp light do
+    return col * glassTint(b.s, u.p8.w, o, rd, h.hit ? h.t : 128);
 }
 
 // glass is marked in the geometry buffer by a longer normal
