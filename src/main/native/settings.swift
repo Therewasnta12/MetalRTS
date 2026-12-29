@@ -85,9 +85,9 @@ struct Row: View {
 }
 
 private let icons = [
-    "General": "gearshape", "Sky": "sun.max", "Weather": "cloud.rain", "Clouds": "cloud", "Fog": "cloud.fog",
+    "General": "gearshape", "Optimization": "speedometer", "Sky": "sun.max", "Weather": "cloud.rain", "Clouds": "cloud", "Fog": "cloud.fog",
     "Global illumination": "light.max", "Colored lights": "lightbulb", "Ambient occlusion": "circle.lefthalf.filled",
-    "Shadows": "shadow", "Reflections and PBR": "sparkles", "Water and effects": "water.waves", "Fluid physics": "drop",
+    "Shadows": "shadow", "Reflections and PBR": "sparkles", "Water": "water.waves", "Fluid physics": "drop",
     "Water impacts": "drop.circle", "Lava": "flame", "Bloom": "sun.haze", "Image": "photo", "Camera": "camera",
     "Denoiser": "wand.and.rays", "Ray traced audio": "speaker.wave.2",
 ]
