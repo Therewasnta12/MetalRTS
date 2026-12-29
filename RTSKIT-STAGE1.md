@@ -156,7 +156,7 @@ Run with `BLOOD=/path/to/blood experiments/blood/run.sh`.
 - Output was bit identical to Rust on 2000 random inputs (0 to 300 quads).
 - An out of bounds write trapped, returned 0 and set the trap code. No signal handler was installed for SEGV, BUS,
   ILL, TRAP, FPE or ABRT. 8 threads it did not create called it 4000 times without `blood_thread_enter`.
-  All from a C++ harness, **not inside a JVM**.
+  All from a C++ harness, **not inside a JVM**. The harness has since been ported to Rust (`bench.rs`), with the same checks.
 - Median time on an M2, interleaved runs, machine loaded (load average about 5):
 
 | Quads | Rust | Blood |
