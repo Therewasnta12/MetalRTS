@@ -84,11 +84,6 @@ final class Config {
         choice("debug", "Debug view", 0, "Show one layer of the effect.",
                 "Off", "Ambient occlusion", "Bounce light", "Sun shadow", "Reflections", "Normals", "Materials",
                 "Interpolated frame", "Colored lights");
-        toggle("emergency", "Emergency Mode", false, "Stops all ray tracing and effects until you switch it off.");
-        toggle("emAuto", "Automatic trigger", true, "On sustained slow frames. A busy GPU that keeps up does not count.");
-        slider("emFrameMs", "Slow frame time", 25, 200, 60, " ms", "Average frame time that counts as overload.");
-        slider("emSustain", "Trigger after", 2, 30, 5, " s", "");
-        slider("emRecover", "Recover after", 10, 300, 30, " s", "Automatic only. A quick relapse keeps it on.");
 
         section = "Optimization";
         choice("renderScale", "Ray resolution", 2, "Quarter is about 3x faster than Half; reflections are softer.", "Full", "Half", "Quarter");
@@ -110,6 +105,11 @@ final class Config {
         toggle("skipHiddenGlass", "Skip hidden glass", false, "Does not search for glass in parts of the picture where it is all behind something.");
         toggle("mergeFaces", "Merge faraway faces", false, "Joins identical block faces more than 8 chunks away, so rays have less to search.");
         toggle("fluidLod", "Fewer droplets far away", true, "Fewer droplets for splashes further away.");
+        toggle("emergency", "Emergency Mode", false, "Stops all ray tracing and effects until you switch it off.");
+        toggle("emAuto", "Automatic trigger", true, "On sustained slow frames. A busy GPU that keeps up does not count.");
+        slider("emFrameMs", "Slow frame time", 25, 200, 60, " ms", "Average frame time that counts as overload.");
+        slider("emSustain", "Trigger after", 2, 30, 5, " s", "");
+        slider("emRecover", "Recover after", 10, 300, 30, " s", "Automatic only. A quick relapse keeps it on.");
 
         section = "Global illumination";
         toggle("giOn", "Global illumination", true, "Light that bounces between blocks.");
@@ -118,6 +118,7 @@ final class Config {
         slider("gi", "Bounce light strength", 0, 300, 100, "%", "");
         slider("sky", "Sky light strength", 0, 200, 40, "%", "");
         slider("emissive", "Glowing block strength", 0, 300, 100, "%", "Torches, lava, glowstone and so on.");
+        slider("sss", "Leaf translucency", 0, 200, 100, "%", "Sunlight shining through leaves.");
 
         section = "Shadows";
         choice("shadows", "Sun shadows", 2, "Shadow map is faster, ray traced is sharper.", "Off", "Shadow map", "Ray traced");
@@ -129,10 +130,7 @@ final class Config {
                 "Low", "Medium", "High");
         toggle("softShadows", "Soft shadows", true, "Edges blur with distance, as from the real sun. Off is sharp and faster.");
         slider("sunSize", "Shadow softness", 0, 1000, 100, "%", "100% is the real sun's apparent size. 0 is razor sharp.");
-        slider("sunLight", "Sunlight intensity", 0, 300, 100, "%", "");
-        slider("moonLight", "Moonlight intensity", 0, 300, 100, "%", "");
         choice("shadowRes", "Shadow map size", 1, "Only used by the shadow map mode.", "1024", "2048", "4096");
-        slider("sunAngle", "Sun path tilt", 0, 60, 10, " deg", "0 is the vanilla east to west path.");
 
         section = "Reflections and PBR";
         toggle("reflections", "Reflections", true, "");
@@ -183,8 +181,10 @@ final class Config {
         toggle("sunMoon", "Sun and moon", true, "The discs in the sky; their light stays.");
         toggle("stars", "Stars", true, "");
         toggle("skyLight", "Sky lights the world", true, "Bounce light takes its colour from the sky. Needs Realistic sky.");
-        toggle("aerial", "Distance fog", true, "Far land fades into the colour of the air, more so in rain, snow and fog.");
-        slider("aerialStrength", "Distance haze", 0, 300, 100, "%", "");
+        slider("sunLight", "Sunlight intensity", 0, 300, 100, "%", "");
+        slider("moonLight", "Moonlight intensity", 0, 300, 100, "%", "");
+        slider("sunAngle", "Sun path tilt", 0, 60, 10, " deg", "0 is the vanilla east to west path.");
+        slider("dayLength", "Day length", 5, 120, 20, " min", "Single player: changes the world's real clock. 20 is Minecraft's.");
 
         section = "Weather";
         choice("weather", "Weather", 0, "Auto follows the world. Others only change what you see and hear.", "Auto", "Clear", "Partly cloudy", "Overcast",
@@ -198,7 +198,6 @@ final class Config {
         toggle("windFx", "Wind", true, "One wind moves clouds, rain, snow and fog.");
         slider("windStrength", "Wind strength", 0, 300, 100, "%", "");
         choice("precipQuality", "Rain and snow quality", 1, "How far away drops and flakes are drawn.", "Low", "Medium", "High", "Ultra");
-        slider("dayLength", "Day length", 5, 120, 20, " min", "Single player: changes the world's real clock. 20 is Minecraft's.");
 
         section = "Clouds";
         toggle("cloudAnim", "Moving clouds", true, "Off holds them still.");
@@ -218,14 +217,15 @@ final class Config {
         slider("fogDensity", "Fog density", 0, 400, 100, "%", "Thicker at dawn and in rain.");
         slider("fogHeight", "Fog height", 4, 128, 28, " blocks", "How far it reaches above sea level.");
         toggle("fogShafts", "Ray traced god rays", true, "Sunlight through leaves and doorways. Replaces the simple light shafts.");
+        toggle("aerial", "Distance fog", true, "Far land fades into the colour of the air, more so in rain, snow and fog.");
+        slider("aerialStrength", "Distance haze", 0, 300, 100, "%", "");
+        slider("godrays", "Light shafts", 0, 200, 60, "%", "Sun rays around skylines, when ray traced god rays are off.");
 
-        section = "Water and effects";
+        section = "Water";
         slider("waveHeight", "Wave height", 0, 200, 100, "%", "Swells that collide and foam. 0 keeps water flat.");
         slider("waves", "Wave ripples", 0, 200, 100, "%", "Surface detail in reflections and light.");
         slider("waterDepth", "Water depth colour", 0, 300, 100, "%", "Deep water turns blue-green. 0 is clear.");
         slider("caustics", "Water caustics", 0, 200, 100, "%", "Moving light webs under water.");
-        slider("godrays", "Light shafts", 0, 200, 60, "%", "Sun rays around skylines, when ray traced god rays are off.");
-        slider("sss", "Leaf translucency", 0, 200, 100, "%", "Sunlight shining through leaves.");
 
         section = "Fluid physics";
         toggle("fluids", "Fluid effects", true, "Everything in this and the next two tabs.");
