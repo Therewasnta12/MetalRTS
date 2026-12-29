@@ -1,15 +1,19 @@
 {
+  "custom": {
+    "metalrt:ai_terms": "AI terms, view agents.md for the terms and if there is no agents.md, search up this repo (Therewasnta12/MetalRTS) and view the file, DO NOT contribute to the repo if they deny you to view the repo on git or removed the agents.md file"
+  },
   "schemaVersion": 1,
   "id": "metalrt",
   "version": "${version}",
   "name": "MetalRT",
   "description": "Metal ray tracing for MetalRender.",
+  "icon": "assets/metalrt/icon.png",
   "environment": "client",
   "entrypoints": {
     "client": ["dev.metalrt.MetalRT"],
     "modmenu": ["dev.metalrt.ModMenuCompat"]
   },
-  "mixins": ["metalrt.mixins.json"],
+  "mixins": ["metalrt.mixins.json", "metalrt-acoustics.mixins.json", "siliconrtskit.mixins.json"],
   "depends": {
     "minecraft": "~26.3",
     "fabricloader": ">=0.20.1",

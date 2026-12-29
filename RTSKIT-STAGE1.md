@@ -1,7 +1,7 @@
 # RTSKit Stage 1: audit and proposal (2026-12-28)
 
-Audited: `origin/main` at `f57e03f`. The local `main` checkout is 193 commits behind it and has uncommitted edits.
-Those were left alone. Start any RTSKit branch from `origin/main`.
+Audited: `origin/main` at `f57e03f`.
+Sections 1 to 5 are the proposal as written before the work; sections 6 to 8 record what was done.
 
 ## 1. What exists
 
@@ -133,3 +133,50 @@ No new module system, registry or Java API is needed. In practice this is one ne
 6. Blood experiment.
 
 Keep `AGENTS.md`'s rule: MetalRender stays the only backend.
+
+## 6. Stages 2 and 3: what was built
+
+- `src/main/native/rtskit.h`: pipeline cache with no Minecraft, renderer or JNI types. Compiles on Metal's threads, each
+  name once; `want` and `get` never wait. `./gradlew testRtskit` covers it.
+- The ray tracing and sky shaders ship as `metalrt.metallib`. `record.metal` and `acoustics.metal` still compile from source.
+- Startup builds the kernels every frame uses. Reflections, sun, shadow map, rain and wet surfaces, motion/TAA/
+  interpolation, camera effects and the MetalFX denoiser are built when first asked for. Until then that effect is off.
+- Ray tracing switches on when the startup set is ready, so vanilla rendering shows until then.
+- Splash pipelines are built at the first splash (still on the render thread; they are small and were not timed).
+- `release` now frees the MetalFX scaler.
+
+Skipped on purpose: unloading pipelines (a few MB), and moving `need`/`release` out of `metalrt.mm` (they are tied to its
+textures). Terrain pipeline (`record.metal`) still compiles on the render thread.
+
+## 7. Stage 4: Blood
+
+`experiments/blood/` ports `split_quads` with blood 0.0.25. Nothing in the mod or the Gradle build uses it.
+Run with `BLOOD=/path/to/blood experiments/blood/run.sh`.
+
+- Output was bit identical to Rust on 2000 random inputs (0 to 300 quads).
+- An out of bounds write trapped, returned 0 and set the trap code. No signal handler was installed for SEGV, BUS,
+  ILL, TRAP, FPE or ABRT. 8 threads it did not create called it 4000 times without `blood_thread_enter`.
+  All from a C++ harness, **not inside a JVM**.
+- Median time on an M2, interleaved runs, machine loaded (load average about 5):
+
+| Quads | Rust | Blood |
+|---|---|---|
+| 1,000 | 3.3 us | 3.5 us |
+| 10,000 | 36.8 us | 38.0 us |
+| 100,000 | 366 us | 379 us |
+
+- Copying element by element made Blood 1.5x slower; `std.slice.copy_from` closed the gap.
+- Friction: the build failed until `BLOOD_CC` pointed at Apple clang (a Homebrew LLVM was picked up), it caches in
+  `~/.cache/blood` unless redirected, and it refuses a cache inside the repository.
+
+**Verdict:** it works for this shape of function, with no speed gain. Keep Rust. Not worth a second toolchain while
+Blood is pre-alpha.
+
+## 8. Stage 5: validation
+
+- `./gradlew build testRtskit checkRust testAcoustics testCinematic`: passed.
+- `./gradlew runClientGameTest`: passed (warm run). Looked at: reflections on and off, rain, shadow view, moved
+  anti-aliased shot. Not every screenshot was reviewed.
+- Startup pipelines ready: 7.9 s on the first run, off the render thread; 11 ms warm. One run each.
+- Emergency Mode footprint in the game test: 2475 to 2475 MB, then 2994 to 2951 MB. Not yet compared with `main`.
+- **Not measured:** frame time, in-game memory against `main`, resource create and destroy cost.
