@@ -12,7 +12,7 @@ final class Native {
     /** Vertices only for sections whose table row says where theirs start; the others keep what was sent before. */
     static native void setScene(ByteBuffer vertices, ByteBuffer quads, int quadCount, ByteBuffer sections, int sectionCount);
 
-    static native void setLights(ByteBuffer lights, int count);
+    static native void setLights(ByteBuffer lights, int count, boolean grid);
 
     /**
      * Writes the block lights reaching nearest the eye into {@code out} from light {@code at}, at most {@code room}

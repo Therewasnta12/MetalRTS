@@ -66,6 +66,7 @@ static id<MTLResidencySet> gSceneResident;  // the scene's structures: thousands
 static id<MTLBuffer> gCells;  // light remembered per block face, see Cell in rt.metal
 static const NSUInteger kCells = 512 * 512, kCellBytes = 40;
 static std::vector<float> gLights;  // this frame's light list, eight floats each
+static bool gLampGrid;
 static std::unordered_map<uint64_t, Blas> gSections;
 static NSArray<id<MTLAccelerationStructure>> *gUsed;  // everything the instance structure points at
 static bool gPending = false;
@@ -832,6 +833,7 @@ extern "C" JNIEXPORT jlong JNICALL JNI(splitQuads)(JNIEnv *env, jclass, jintArra
     return (jlong) counts;
 }
 
+extern "C" void metalrt_lamp_grid(const float *lamps, size_t count, const float *origin, uint32_t *out);
 extern "C" float metalrt_select_lamps(const float *lamps, size_t count, const double *eye, const int32_t *origin,
         float *out, size_t room);
 
@@ -872,7 +874,8 @@ extern "C" JNIEXPORT void JNICALL JNI(setScene)(JNIEnv *env, jclass, jobject ver
     gPending = true;
 }
 
-extern "C" JNIEXPORT void JNICALL JNI(setLights)(JNIEnv *env, jclass, jobject lights, jint count) {
+extern "C" JNIEXPORT void JNICALL JNI(setLights)(JNIEnv *env, jclass, jobject lights, jint count, jboolean grid) {
+    gLampGrid = grid;
     float *v = (float *)env->GetDirectBufferAddress(lights);
     gLights.assign(v, v + (size_t)count * 8);
 }
@@ -1266,8 +1269,17 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         if (gEntityVerts.empty()) placeholder = true;
         u[103] = gGlass;  // p8.w
         if (gLights.empty()) gLights.assign(8, 0.0f);  // never zero length; the uniforms say how many count
-        id<MTLBuffer> lights = [gDevice newBufferWithBytes:gLights.data() length:gLights.size() * 4
-                                                   options:MTLResourceStorageModeShared];
+        // 256 lamps, then the grid as lampLight reads it, centred on the camera
+        id<MTLBuffer> lights = [gDevice newBufferWithLength:256 * 32 + 16 + 4096 * 32 options:MTLResourceStorageModeShared];
+        float *lamps = (float *)lights.contents, *head = lamps + 256 * 8;
+        size_t listed = MIN(gLights.size() / 8, (size_t)256);
+        memcpy(lamps, gLights.data(), listed * 32);
+        for (int i = 0; i < 3; i++) head[i] = floorf(u[48 + i] / 8) * 8 - 64;
+        head[3] = gLampGrid;
+        if (gLampGrid) {
+            Timed timed{"cpu.lampGrid"};
+            metalrt_lamp_grid(lamps, listed, head, (uint32_t *)(head + 4));
+        }
         if (gEntityPrev.empty()) gEntityPrev.assign(12, 0.0f);
         id<MTLBuffer> before = [gDevice newBufferWithBytes:gEntityPrev.data() length:gEntityPrev.size() * 4
                                                    options:MTLResourceStorageModeShared];

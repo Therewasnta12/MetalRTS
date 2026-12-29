@@ -384,7 +384,17 @@ static float3 lampLight(Bound b, float3 p, float3 n, bool flat_, int samples, th
     int pick[4] = {-1, -1, -1, -1};
     float3 light[4];
     float total = 0, weight[4];
-    for (int i = 0; i < count; i++) {
+    // Past the 256 lamps: the grid's corner (w 1 = use it), then one bit a lamp for each 8 block cell of 16^3.
+    // The bits only drop lamps that are out of range, so the picture is the same without them.
+    const device float4* head = (const device float4*)(b.lamps + 256);
+    float3 cell = floor((p - head->xyz) / 8);
+    const device uint* bits = nullptr;
+    if (head->w > 0 && all(cell >= 0) && all(cell < 16))
+        bits = (const device uint*)(head + 1) + int(dot(cell, float3(1, 16, 256))) * 8;
+    for (int word = 0; word * 32 < count; word++)
+    for (uint left = bits ? bits[word] : ~0u; left; left &= left - 1) {
+        int i = word * 32 + int(ctz(left));
+        if (i >= count) break;
         float4 at = b.lamps[i].pos;
         float3 to = at.xyz - p;
         float d2 = length_squared(to), range2 = at.w * at.w;

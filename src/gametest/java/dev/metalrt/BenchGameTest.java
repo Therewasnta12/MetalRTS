@@ -82,6 +82,10 @@ public class BenchGameTest implements FabricClientGameTest {
                 smoke(context, server);
                 return;
             }
+            if ("lampgrid".equals(only)) {
+                lampGrid(context, server);
+                return;
+            }
             if ("matrix".equals(only)) {
                 matrix(context, server);
                 return;
@@ -163,6 +167,34 @@ public class BenchGameTest implements FabricClientGameTest {
             for (int on = 0; on < 2; on++) row(context, scene + " big refl" + on, big + " reflections=" + on);
             resize(context, 1708, 960);
         }
+    }
+
+    /** Many lamps, then mobs as well: the light grid off and on (off on on off), or with METALRT_SHOTS one picture each. */
+    private static void lampGrid(ClientGameTestContext context, TestServerContext server) {
+        context.waitTicks(200);
+        for (int x = -40; x <= 40; x += 5)
+            for (int z = -10; z <= 70; z += 5)
+                server.runCommand("execute positioned " + x + " 0 " + z + " positioned over world_surface run setblock ~ ~ ~ sea_lantern");
+        server.runCommand("execute positioned 0 0 0 positioned over world_surface run tp @a ~ ~9 ~ 0 24");
+        boolean shots = System.getenv("METALRT_SHOTS") != null;
+        if (shots) apply("waveHeight=0 waves=0 caustics=0 cloudAnim=0 windFx=0 fluids=0");
+        context.waitTicks(600);
+        for (String time : new String[] { "day", "night" }) {
+            server.runCommand("time set " + time);
+            context.waitTicks(200);
+            for (int lamps : new int[] { 16, 64, 256 }) {
+                int round = 0;
+                for (int grid : shots ? new int[] { 0, 1, 0 } : new int[] { 0, 1, 1, 0 })
+                    row(context, time + " lamps " + lamps + " grid " + grid + " " + round++,
+                            "renderScale=1 lampLimit=" + lamps + " lampGrid=" + grid);
+            }
+        }
+        for (int i = 0; i < 100; i++)
+            server.runCommand("execute positioned " + (i % 10 * 2 - 9) + " 0 " + (i / 10 * 2 + 6) + " positioned over world_surface run summon cow ~ ~ ~ {NoAI:1b}");
+        context.waitTicks(200);
+        int round = 0;
+        for (int grid : shots ? new int[] { 0, 1, 0 } : new int[] { 0, 1, 1, 0 })
+            row(context, "mobs lamps 64 grid " + grid + " " + round++, "renderScale=1 lampLimit=64 lampGrid=" + grid);
     }
 
     private static boolean wanted(String row) {
