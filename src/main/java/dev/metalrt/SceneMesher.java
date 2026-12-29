@@ -145,14 +145,16 @@ final class SceneMesher {
                     || block instanceof DoorBlock || block instanceof TrapDoorBlock
                     || block instanceof IronBarsBlock && !glass || block instanceof LadderBlock
                     // full-size outlines with holes in the texture: as boxes they shut light in
-                    || name.endsWith("spawner") || name.endsWith("grate") || name.equals("vault")
+                    || name.endsWith("spawner") || name.endsWith("grate") || name.equals("vault") || name.equals("mangrove_roots")
                     || name.equals("beacon") || name.equals("scaffolding");
             List<float[]> shape = new ArrayList<>(); // corners, and the face each rectangle belongs to
             List<Integer> faces = new ArrayList<>();
             if (modelled) model(state, block instanceof VegetationBlock && (name.contains("grass") || name.contains("fern")) ? 4
                     // every texel where the hole's shape is seen in the light it lets through
                     : block instanceof DoorBlock || block instanceof TrapDoorBlock || block instanceof FenceBlock
-                    || block instanceof FenceGateBlock || block instanceof IronBarsBlock || block instanceof LadderBlock ? 1 : 2,
+                    || block instanceof FenceGateBlock || block instanceof IronBarsBlock || block instanceof LadderBlock
+                    // larger cells close the small holes of these
+                    || name.endsWith("grate") || name.equals("mangrove_roots") ? 1 : 2,
                     plant, shape, faces);
             float[] corners = new float[shape.size() * 12];
             for (int i = 0; i < shape.size(); i++) System.arraycopy(shape.get(i), 0, corners, i * 12, 12);

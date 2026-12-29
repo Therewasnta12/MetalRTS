@@ -918,9 +918,13 @@ static float sunSeen(constant Uniforms& u, Scene s, primitive_acceleration_struc
     float spread = foliage ? 0 : u.p1.z * 0.00463, spin = steady ? 0 : rnd(seed) * 6.2831853;
     int count = distant || spread == 0 ? 1 : int(u.p8.z);
     float lit = 0;
-    for (int i = 0; i < count; i++) {
+    int rays = count;
+    for (int i = 0; i < rays; i++) {
         int k = (i * (count / 2 + 1)) % count;  // consecutive rays land far apart
-        float radius = spread * sqrt((k + (steady ? 0.5 : rnd(seed))) / count), turn = spin + k * 2.399963;
+        // steady has no filter behind it, so its penumbra steps once per ray: a sequence that stays even however far it
+        // runs, so that edge pixels alone can carry on past the first few
+        float along = steady ? fract(0.5 + i * 0.618034) : (k + rnd(seed)) / count;
+        float radius = spread * sqrt(along), turn = spin + (steady ? i : k) * 2.399963;
         float3 d = normalize(sd + (side * cos(turn) + up * sin(turn)) * radius);
         float v;
         if (foliage) {
@@ -931,13 +935,14 @@ static float sunSeen(constant Uniforms& u, Scene s, primitive_acceleration_struc
         // from the surface itself, so feet stay attached to their shadow
         if (v > 0 && hitsEntity(entities, base + d * (onBlock ? 0.0 : 0.15), d)) v = 0;
         lit += v;
+        if (steady && count > 1 && i == count - 1 && lit > 0 && lit < count) rays = count * 3;
         // fully lit or fully dark: not an edge, stop early (steady rays keep going, or the edge would have holes)
         if (!steady && i == 1 && count > 2 && (lit == 0 || lit == 2)) {
-            count = 2;
+            count = rays = 2;
             break;
         }
     }
-    return lit / count;
+    return lit / rays;
 }
 
 kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration_structure accel [[buffer(1)]],
