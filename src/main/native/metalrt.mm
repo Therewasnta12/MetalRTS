@@ -1426,7 +1426,8 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         [f.resident addAllocation:f.constants];
         [f.resident addAllocation:gQuads];
         [f.resident commit];
-        f.keep = @[ keep, gUsed, gAccel, gQuads, gSceneResident, upscale ? gScaler : (id)NSNull.null ];
+        f.keep = @[ keep, gUsed, gAccel, gQuads, gSceneResident, upscale ? gScaler : (id)NSNull.null,
+                    mfx ? gDenoiser[0] : (id)NSNull.null, mfx ? gDenoiser[1] : (id)NSNull.null ];
 
         [f.cb beginCommandBufferWithAllocator:f.allocator];
         [f.cb useResidencySet:f.resident];
@@ -1492,7 +1493,8 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
 
         // ping-pong through the raw and old slots so the history in `cur` stays unblurred
         id<MTLTexture> l = gLight[cur], r = gRefl[cur];
-        for (int i = 0; i < denoise; i++) {
+        // MetalFX replaces the colour; only sun and occlusion (alpha) are kept from these, so two passes will do
+        for (int i = 0; i < (mfx ? MIN(denoise, 2) : denoise); i++) {
             id<MTLTexture> ol = (i & 1) ? gLight[old] : gLight[2], orf = (i & 1) ? gRefl[old] : gRefl[2];
             run(enc, f, @"denoiseKernel", gMat, @[ l, r, gGeom[cur], ol, orf, gCount[cur] ], 1 << i);
             l = ol;
