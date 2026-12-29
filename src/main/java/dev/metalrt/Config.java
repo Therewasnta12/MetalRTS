@@ -70,13 +70,13 @@ final class Config {
     static {
         section = "General";
         toggle("enabled", "Ray tracing", true, "Master switch.");
-        toggle("exclusive", "Exclusive lighting", true,
-                "Ray tracing replaces vanilla light on nearby solid terrain. Needs coloured lights, bounce light and sun shadows.");
         choice("preset", "Preset", 0, "Your own settings are kept: choose Custom to get them back.",
                 "Custom", "Low", "Medium", "High", "Ultra");
+        toggle("exclusive", "Exclusive lighting", true,
+                "Ray tracing replaces vanilla light on nearby solid terrain. Needs coloured lights, bounce light and sun shadows.");
+        slider("distance", "Ray tracing distance", 2, 100, 3, " chunks", "Up to your render distance. High values cost a lot of memory and speed.");
         toggle("distanceSync", "Match render distance", false,
                 "Ray tracing distance follows MetalRender's render distance. Moving the distance slider turns this off.");
-        slider("distance", "Ray tracing distance", 2, 100, 3, " chunks", "Up to your render distance. High values cost a lot of memory and speed.");
         choice("farRt", "Far terrain ray tracing", 0, "Ray trace MetalRender's far terrain too. Costs memory and speed.",
                 "Ask", "On", "Off");
         slider("farDistance", "Far terrain RT distance", 16, 192, 64, " chunks", "");
@@ -91,16 +91,16 @@ final class Config {
         slider("emRecover", "Recover after", 10, 300, 30, " s", "Automatic only. A quick relapse keeps it on.");
 
         section = "Optimization";
-        toggle("frameGen", "Frame interpolation", false,
-                "Shows an in-between frame before each real one, only while the game is below half the screen's refresh rate (30 FPS at 60 Hz). Syncs to the display while it runs; adds a little delay.");
-        toggle("mfxDenoise", "MetalFX denoiser", false,
-                "Experimental: Apple's denoiser cleans bounce and lamp light. Uses more GPU.");
         choice("renderScale", "Ray resolution", 2, "Quarter is about 3x faster than Half; reflections are softer.", "Full", "Half", "Quarter");
         toggle("autoScale", "Lower ray resolution in large windows", true, "Above about 1440p, trace one step coarser. Softer effects, faster fullscreen.");
+        toggle("frameGen", "Frame interpolation", false,
+                "Shows an in-between frame before each real one, only while the game is below half the screen's refresh rate (30 FPS at 60 Hz). Syncs to the display while it runs; adds a little delay.");
         toggle("adaptive", "Adaptive mode", false,
                 "Lowers quality when CPU, GPU or memory are strained; water, weather, sky and clouds stay on. Off: you control everything.");
         toggle("autoQuality", "Automatic quality", false, "Lowers clouds, fog, rays and bounces to hold the frame rate. Never turns anything on.");
         slider("targetFps", "Frame rate to hold", 30, 120, 60, " fps", "Used by Automatic quality.");
+        toggle("mfxDenoise", "MetalFX denoiser", false,
+                "Experimental: Apple's denoiser cleans bounce and lamp light. Uses more GPU.");
         toggle("restLight", "Rest settled light", false, "Experimental. Traces settled light less often until a nearby block, lamp or the sky changes. New light may show later.");
         toggle("gentleUploads", "Smaller scene uploads", false,
                 "Sends half as much new terrain to the graphics card at once: smaller stutters while flying, but new land appears later.");
@@ -110,6 +110,70 @@ final class Config {
         toggle("skipHiddenGlass", "Skip hidden glass", false, "Does not search for glass in parts of the picture where it is all behind something.");
         toggle("mergeFaces", "Merge faraway faces", false, "Joins identical block faces more than 8 chunks away, so rays have less to search.");
         toggle("fluidLod", "Fewer droplets far away", true, "Fewer droplets for splashes further away.");
+
+        section = "Global illumination";
+        toggle("giOn", "Global illumination", true, "Light that bounces between blocks.");
+        slider("lightBounces", "Light bounces", 0, 6, 1, "", "0 keeps only ambient occlusion, 1 stops after one bounce. From 2 on light keeps bouncing, at the same cost.");
+        slider("rays", "Rays per pixel", 1, 10, 1, "", "Less noise, slower. Settled parts of the picture need only one.");
+        slider("gi", "Bounce light strength", 0, 300, 100, "%", "");
+        slider("sky", "Sky light strength", 0, 200, 40, "%", "");
+        slider("emissive", "Glowing block strength", 0, 300, 100, "%", "Torches, lava, glowstone and so on.");
+
+        section = "Shadows";
+        choice("shadows", "Sun shadows", 2, "Shadow map is faster, ray traced is sharper.", "Off", "Shadow map", "Ray traced");
+        slider("shadowStrength", "Shadow strength", 0, 100, 45, "%", "");
+        toggle("dynamicSun", "Time-of-day shadows", true, "Off keeps the sun or moon overhead.");
+        choice("sunRes", "Shadow resolution", 0, "Sun shadows on a finer grid than the other rays: crisper edges, slower. Ray traced mode only.",
+                "Same as rays", "Half", "Full");
+        choice("shadowQuality", "Shadow quality", 1, "Rays across the sun's disc for soft edges (ray traced mode).",
+                "Low", "Medium", "High");
+        toggle("softShadows", "Soft shadows", true, "Edges blur with distance, as from the real sun. Off is sharp and faster.");
+        slider("sunSize", "Shadow softness", 0, 1000, 100, "%", "100% is the real sun's apparent size. 0 is razor sharp.");
+        slider("sunLight", "Sunlight intensity", 0, 300, 100, "%", "");
+        slider("moonLight", "Moonlight intensity", 0, 300, 100, "%", "");
+        choice("shadowRes", "Shadow map size", 1, "Only used by the shadow map mode.", "1024", "2048", "4096");
+        slider("sunAngle", "Sun path tilt", 0, 60, 10, " deg", "0 is the vanilla east to west path.");
+
+        section = "Reflections and PBR";
+        toggle("reflections", "Reflections", true, "");
+        toggle("water", "Water reflections", true, "Needs Reflections.");
+        toggle("glassRefl", "Glass reflections", true, "Needs PBR materials.");
+        toggle("reflDenoise", "Reflection denoising", true, "Off shows raw reflection rays.");
+        toggle("pbr", "PBR materials", true, "Roughness and metalness guessed per block; vanilla has no PBR textures.");
+        toggle("pbrPack", "PBR texture pack", false, "New textures and stronger materials for shiny and glowing blocks.");
+        slider("reflStrength", "Reflection strength", 0, 300, 100, "%", "100% is physically correct.");
+        choice("reflQuality", "Reflection quality", 1, "High traces reflections at twice the ray resolution. MetalFX traces like Low and upscales the result.",
+                "Low", "High", "MetalFX");
+
+        section = "Colored lights";
+        toggle("lamps", "Colored dynamic lights", true, "Every light source, held ones too, lights and shadows in its own colour.");
+        slider("lampLimit", "Light source limit", 16, 256, 64, "", "The ones nearest you. Lower is slightly faster.");
+        slider("lampShadows", "Light samples per pixel", 1, 4, 2, "", "Shadow rays towards light sources. Less noise, slower.");
+
+        section = "Ambient occlusion";
+        toggle("aoOn", "Ambient occlusion", true, "Darker corners and contact shading.");
+        slider("ao", "AO strength", 0, 100, 70, "%", "");
+        slider("aoRadius", "AO radius", 1, 12, 3, " blocks", "");
+
+        section = "Denoiser";
+        toggle("denoiser", "Ray tracing denoiser", true, "Off shows the raw rays.");
+        slider("temporal", "Temporal smoothing", 0, 97, 90, "%", "Higher is smoother but trails more.");
+        slider("denoise", "Spatial filter passes", 0, 5, 3, "", "");
+
+        section = "Image";
+        toggle("antiAlias", "Anti-aliasing", true, "Smooths jagged edges.");
+        choice("aaMode", "Anti-aliasing mode", 0, "TAA also calms shimmer. FXAA is cheaper and keeps no history.",
+                "FXAA", "TAA");
+        choice("tonemap", "Tone mapping", 0, "Soft only rolls off highlights. ACES adds film contrast.", "Off", "Soft", "ACES");
+        slider("exposure", "Exposure", 25, 200, 100, "%", "");
+        slider("saturation", "Saturation", 0, 200, 100, "%", "");
+        slider("contrast", "Contrast", 50, 150, 100, "%", "");
+        slider("vignette", "Vignette", 0, 100, 0, "%", "");
+        toggle("grading", "Color grading", false, "Switches the four settings below.");
+        slider("temperature", "Temperature", -100, 100, 0, "%", "Negative is cooler.");
+        slider("tint", "Tint", -100, 100, 0, "%", "Negative is greener, positive more magenta.");
+        slider("shadowsLift", "Shadows", -100, 100, 0, "%", "");
+        slider("highlights", "Highlights", -100, 100, 0, "%", "");
 
         section = "Sky";
         toggle("atmosphere", "Realistic sky", true, "Physically based air: sunsets, twilight, haze. Off shows Minecraft's sky.");
@@ -155,50 +219,6 @@ final class Config {
         slider("fogHeight", "Fog height", 4, 128, 28, " blocks", "How far it reaches above sea level.");
         toggle("fogShafts", "Ray traced god rays", true, "Sunlight through leaves and doorways. Replaces the simple light shafts.");
 
-        section = "Global illumination";
-        toggle("giOn", "Global illumination", true, "Light that bounces between blocks.");
-        slider("lightBounces", "Light bounces", 0, 6, 1, "", "0 keeps only ambient occlusion, 1 stops after one bounce. From 2 on light keeps bouncing, at the same cost.");
-        slider("rays", "Rays per pixel", 1, 10, 1, "", "Less noise, slower. Settled parts of the picture need only one.");
-        slider("gi", "Bounce light strength", 0, 300, 100, "%", "");
-        slider("sky", "Sky light strength", 0, 200, 40, "%", "");
-        slider("emissive", "Glowing block strength", 0, 300, 100, "%", "Torches, lava, glowstone and so on.");
-
-        section = "Colored lights";
-        toggle("lamps", "Colored dynamic lights", true, "Every light source, held ones too, lights and shadows in its own colour.");
-        slider("lampLimit", "Light source limit", 16, 256, 64, "", "The ones nearest you. Lower is slightly faster.");
-        slider("lampShadows", "Light samples per pixel", 1, 4, 2, "", "Shadow rays towards light sources. Less noise, slower.");
-
-        section = "Ambient occlusion";
-        toggle("aoOn", "Ambient occlusion", true, "Darker corners and contact shading.");
-        slider("ao", "AO strength", 0, 100, 70, "%", "");
-        slider("aoRadius", "AO radius", 1, 12, 3, " blocks", "");
-
-        section = "Shadows";
-        choice("shadows", "Sun shadows", 2, "Shadow map is faster, ray traced is sharper.", "Off", "Shadow map", "Ray traced");
-        slider("shadowStrength", "Shadow strength", 0, 100, 45, "%", "");
-        toggle("dynamicSun", "Time-of-day shadows", true, "Off keeps the sun or moon overhead.");
-        choice("sunRes", "Shadow resolution", 0, "Sun shadows on a finer grid than the other rays: crisper edges, slower. Ray traced mode only.",
-                "Same as rays", "Half", "Full");
-        choice("shadowQuality", "Shadow quality", 1, "Rays across the sun's disc for soft edges (ray traced mode).",
-                "Low", "Medium", "High");
-        toggle("softShadows", "Soft shadows", true, "Edges blur with distance, as from the real sun. Off is sharp and faster.");
-        slider("sunSize", "Shadow softness", 0, 1000, 100, "%", "100% is the real sun's apparent size. 0 is razor sharp.");
-        slider("sunLight", "Sunlight intensity", 0, 300, 100, "%", "");
-        slider("moonLight", "Moonlight intensity", 0, 300, 100, "%", "");
-        choice("shadowRes", "Shadow map size", 1, "Only used by the shadow map mode.", "1024", "2048", "4096");
-        slider("sunAngle", "Sun path tilt", 0, 60, 10, " deg", "0 is the vanilla east to west path.");
-
-        section = "Reflections and PBR";
-        toggle("reflections", "Reflections", true, "");
-        toggle("water", "Water reflections", true, "Needs Reflections.");
-        toggle("glassRefl", "Glass reflections", true, "Needs PBR materials.");
-        toggle("reflDenoise", "Reflection denoising", true, "Off shows raw reflection rays.");
-        toggle("pbr", "PBR materials", true, "Roughness and metalness guessed per block; vanilla has no PBR textures.");
-        toggle("pbrPack", "PBR texture pack", false, "New textures and stronger materials for shiny and glowing blocks.");
-        slider("reflStrength", "Reflection strength", 0, 300, 100, "%", "100% is physically correct.");
-        choice("reflQuality", "Reflection quality", 1, "High traces reflections at twice the ray resolution. MetalFX traces like Low and upscales the result.",
-                "Low", "High", "MetalFX");
-
         section = "Water and effects";
         slider("waveHeight", "Wave height", 0, 200, 100, "%", "Swells that collide and foam. 0 keeps water flat.");
         slider("waves", "Wave ripples", 0, 200, 100, "%", "Surface detail in reflections and light.");
@@ -240,21 +260,6 @@ final class Config {
         slider("bloomStrength", "Bloom strength", 0, 200, 35, "%", "");
         slider("bloomThreshold", "Bloom threshold", 30, 100, 80, "%", "Brightness where glow starts.");
 
-        section = "Image";
-        toggle("antiAlias", "Anti-aliasing", true, "Smooths jagged edges.");
-        choice("aaMode", "Anti-aliasing mode", 0, "TAA also calms shimmer. FXAA is cheaper and keeps no history.",
-                "FXAA", "TAA");
-        choice("tonemap", "Tone mapping", 0, "Soft only rolls off highlights. ACES adds film contrast.", "Off", "Soft", "ACES");
-        slider("exposure", "Exposure", 25, 200, 100, "%", "");
-        slider("saturation", "Saturation", 0, 200, 100, "%", "");
-        slider("contrast", "Contrast", 50, 150, 100, "%", "");
-        slider("vignette", "Vignette", 0, 100, 0, "%", "");
-        toggle("grading", "Color grading", false, "Switches the four settings below.");
-        slider("temperature", "Temperature", -100, 100, 0, "%", "Negative is cooler.");
-        slider("tint", "Tint", -100, 100, 0, "%", "Negative is greener, positive more magenta.");
-        slider("shadowsLift", "Shadows", -100, 100, 0, "%", "");
-        slider("highlights", "Highlights", -100, 100, 0, "%", "");
-
         section = "Camera";
         toggle("dof", "Depth of field", false, "Blurs what you are not looking at.");
         slider("dofStrength", "Depth of field strength", 10, 200, 60, "%", "");
@@ -263,11 +268,6 @@ final class Config {
         toggle("flare", "Lens flare", false, "");
         slider("grain", "Film grain", 0, 100, 0, "%", "");
         slider("fringe", "Chromatic aberration", 0, 100, 0, "%", "");
-
-        section = "Denoiser";
-        toggle("denoiser", "Ray tracing denoiser", true, "Off shows the raw rays.");
-        slider("temporal", "Temporal smoothing", 0, 97, 90, "%", "Higher is smoother but trails more.");
-        slider("denoise", "Spatial filter passes", 0, 5, 3, "", "");
 
         section = "Ray traced audio";
         toggle("acoustics", "Ray traced audio", false, "Experimental. Works even with ray tracing graphics off.");
