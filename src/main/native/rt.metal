@@ -385,23 +385,31 @@ static float4 sunArriving(Bound b, float3 p, float3 n) {
 
 static float sunAt(Bound b, float3 p, float3 n) { return sunArriving(b, p, n).a; }
 
+// What one source gives a surface, before shadows.
+static float3 lampGives(Lamp l, float3 p, float3 n, bool flat_, bool body) {
+    float3 to = l.pos.xyz - p;
+    float d2 = length_squared(to), range2 = l.pos.w * l.pos.w;
+    if (d2 >= range2) return 0;
+    float window = 1 - d2 * d2 / (range2 * range2);
+    // bodies get no traced bounce light, so their sides turned a little away keep a soft fill
+    float wrap = body ? 0.8 : 0.15;
+    float facing = flat_ ? 0.7 : saturate((dot(n, to) / sqrt(max(d2, 1e-4)) + wrap) / (1 + wrap));
+    // a carried source sits inside its carrier, whose surface would otherwise face away from its own torch
+    if (l.col.w > 0.5 && d2 < 1) facing = max(facing, 0.7);
+    return l.col.rgb * (facing * window * window * 1.6 / (1 + d2 * 0.1));
+}
+
 // Direct light from the list. Each sample picks one source in proportion to what it would give here (weighted
 // reservoir), then checks it with one shadow ray, so the cost stays the same for 1 source or 256.
-// flat_: foliage and entities, lit from any side. seen: the share of the sources tried that nothing hid.
-static float3 lampLight(Bound b, float3 p, float3 n, bool flat_, int samples, thread uint& seed, thread float& seen) {
+// flat_: foliage, lit from any side. body: an entity or item. seen: the share of the sources tried that nothing hid.
+static float3 lampLight(Bound b, float3 p, float3 n, bool flat_, int samples, thread uint& seed, thread float& seen, bool body = false) {
     int count = int(b.u.p11.x);
     samples = min(samples, 4);
     int pick[4] = {-1, -1, -1, -1};
     float3 light[4];
     float total = 0, weight[4];
     for (int i = 0; i < count; i++) {
-        float4 at = b.lamps[i].pos;
-        float3 to = at.xyz - p;
-        float d2 = length_squared(to), range2 = at.w * at.w;
-        if (d2 >= range2) continue;
-        float window = 1 - d2 * d2 / (range2 * range2);
-        float facing = flat_ ? 0.7 : saturate((dot(n, to) / sqrt(max(d2, 1e-4)) + 0.15) / 1.15);
-        float3 c = b.lamps[i].col.rgb * (facing * window * window * 1.6 / (1 + d2 * 0.1));
+        float3 c = lampGives(b.lamps[i], p, n, flat_, body);
         float w = max3(c.x, c.y, c.z);
         if (w < 0.004) continue;
         total += w;
@@ -434,7 +442,8 @@ static float3 lampLight(Bound b, float3 p, float3 n, bool flat_, int samples, th
         h.t += gone;
         if (h.hit && !(h.emit > 0 && d - h.t < 4)) continue;  // a source cluster does not block itself (cells are 4 wide)
         // carried lights sit inside their carrier, so only blocks shadow them
-        if (l.col.w < 0.5 && d > 0.8 && hitsEntity(b.entities, p, dir, d - 0.6)) continue;
+        // that fill must not be shut out by the body itself, so only sources a body faces are blocked by entities
+        if (l.col.w < 0.5 && d > 0.8 && !(body && dot(n, dir) < 0.3) && hitsEntity(b.entities, p, dir, d - 0.6)) continue;
         sum += light[k] * (total / weight[k]) * glassTint(b.s, b.u, p, dir, d);
         open++;
     }
@@ -852,6 +861,22 @@ static bool skipPixel(constant Uniforms& u, Scene s, float2 uv, float d) {
     return !(top.hit && top.water);
 }
 
+// normal from the closer neighbour on each axis, so edges stay sharp
+static float3 depthNormal(constant Uniforms& u, depth2d<float, access::read> depthTex, int2 c, float3 rel, float3 v) {
+    int2 dsize = int2(depthTex.get_width(), depthTex.get_height());
+    float2 px = 1 / float2(dsize), cuv = (float2(c) + 0.5) * px;
+    float3 a = unproject(u, cuv + float2(px.x, 0), depthTex.read(uint2(min(c.x + 1, dsize.x - 1), c.y))) - rel;
+    float3 b = rel - unproject(u, cuv - float2(px.x, 0), depthTex.read(uint2(max(c.x - 1, 0), c.y)));
+    float3 e = unproject(u, cuv + float2(0, px.y), depthTex.read(uint2(c.x, min(c.y + 1, dsize.y - 1)))) - rel;
+    float3 f = rel - unproject(u, cuv - float2(0, px.y), depthTex.read(uint2(c.x, max(c.y - 1, 0))));
+    float3 dx = length_squared(a) < length_squared(b) ? a : b;
+    float3 dy = length_squared(e) < length_squared(f) ? e : f;
+    float3 n = cross(dx, dy);
+    // flat depth neighbours give a zero cross product; a NaN here gets smeared into black streaks by the filters
+    n = length_squared(n) > 1e-20 ? normalize(n) : -v;
+    return dot(n, v) > 0 ? -n : n;
+}
+
 static Surface surfaceAt(constant Uniforms& u, Scene s, constant Cine& k, texture2d<float, access::read> roof, depth2d<float, access::read> depthTex, int2 c, float d) {
     float2 dsize = float2(depthTex.get_width(), depthTex.get_height());
     float2 px = 1 / dsize;
@@ -883,17 +908,7 @@ static Surface surfaceAt(constant Uniforms& u, Scene s, constant Cine& k, textur
         p = u.camOff.xyz + v * surf.t;
         n = dot(surf.n, v) > 0 ? -surf.n : surf.n;
     } else {  // not in the traced scene at that depth (entities, cut-out leaves)
-        // normal from the closer neighbour on each axis, so edges stay sharp
-        float3 a = unproject(u, cuv + float2(px.x, 0), depthTex.read(uint2(min(c.x + 1, int(dsize.x) - 1), c.y))) - rel;
-        float3 b = rel - unproject(u, cuv - float2(px.x, 0), depthTex.read(uint2(max(c.x - 1, 0), c.y)));
-        float3 e = unproject(u, cuv + float2(0, px.y), depthTex.read(uint2(c.x, min(c.y + 1, int(dsize.y) - 1)))) - rel;
-        float3 f = rel - unproject(u, cuv - float2(0, px.y), depthTex.read(uint2(c.x, max(c.y - 1, 0))));
-        float3 dx = length_squared(a) < length_squared(b) ? a : b;
-        float3 dy = length_squared(e) < length_squared(f) ? e : f;
-        n = cross(dx, dy);
-        // flat depth neighbours give a zero cross product; a NaN here gets smeared into black streaks by the filters
-        n = length_squared(n) > 1e-20 ? normalize(n) : -v;
-        if (dot(n, v) > 0) n = -n;
+        n = depthNormal(u, depthTex, c, rel, v);
         surf = trace(s, p + n * (eps + 0.05), -n, eps + 0.2, SOLID | WATER);
         if (surf.hit && dot(surf.n, n) > 0.4) {
             p += n * (eps + 0.05 - surf.t);
@@ -1049,6 +1064,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
         }
     }
 
+    bool water_ = surf.hit && surf.water && u.p5.x > 0.5 && u.p5.w < 0.5;
     float sun = 1;
     int mode = int(u.p1.y);
     if (mode != 0 && u.sunColor.w > 0.5) {
@@ -1074,6 +1090,19 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
         }
     }
 
+    // Entities and items are not in the block scene: an eye ray finds them, and their lamp light then follows
+    // their own shape. Only where no block face sits at the drawn depth, so terrain pays no extra ray.
+    float3 eye = unproject(u, (float2(c) + 0.5) / dsize, d);
+    float far_ = length(eye), thick = 0.02 + 0.002 * far_;
+    float3 look = eye / far_, ln = n, lo = o;
+    bool entity = u.p11.x > 0 && !water_ && (!surf.hit || length(p - u.camOff.xyz) - far_ > thick * 0.5)
+        && hitsEntity(entities, u.camOff.xyz + look * (far_ - thick), look, 2 * thick);
+    if (entity) {
+        ln = depthNormal(u, depthTex, c, eye, look);
+        lo = u.camOff.xyz + eye + ln * (0.02 + 0.001 * far_);
+        albedo = 0;  // tells the composite to reflect off the pixel's own colour
+    }
+
     if (surf.hit && surf.emit > 0) {  // light sources are not shaded
         sun = 1;
         ao = 1;
@@ -1082,7 +1111,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
         rest = false;
     } else if (u.p11.x > 0 && !rest) {
         float seen;
-        lamp += lampLight(b, o, n, foliage, samples < stride ? 1 : int(u.p11.y), seed, seen);
+        lamp += lampLight(b, lo, ln, foliage && !entity, samples < stride ? 1 : int(u.p11.y), seed, seen, entity);
         lamp *= min(1.0, 4 / max(max3(lamp.x, lamp.y, lamp.z), 1e-4));
         // the game's picture has block light that passes through everything: where the source is hidden, take some
         // back, or fences and trapdoors cast no shadow. Exclusive lighting removes it properly.
@@ -1113,7 +1142,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
             lamp += float3(0.8, 0.87, 1) * (cine.bolt.w * facing * 2.2 / (1 + d * d / 6400));
     }
 
-    bool water = surf.hit && surf.water && u.p5.x > 0.5 && u.p5.w < 0.5;
+    bool water = water_;
     // roughness for the composite; 1 means no reflection
     bool shiny = u.p2.x > 0.5 && (water || (!surf.water && u.p2.z > 0.5 && !foliage));
 
@@ -1132,6 +1161,88 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
 static float3 toLinear(float3 c) { return pow(max(c, 0.0), float3(2.2)); }
 static float3 toDisplay(float3 c) { return pow(max(c, 0.0), float3(1 / 2.2)); }
 
+// Lamp light reflected off a surface, summed in linear light. It is rolled off into what headroom is left as one
+// number, so bright or overlapping sources neither clip nor change hue.
+static float3 lampLit(float3 c, float3 albedo, float3 light) {
+    float3 lin = toLinear(c), add = toLinear(albedo) * light;
+    float most = max3(add.x, add.y, add.z), room = max(1 - max3(lin.x, lin.y, lin.z), 0.05);
+    return most > 0 ? toDisplay(lin + add * (room * (1 - exp(-most / room)) / most)) : c;
+}
+
+
+// Vanilla's block light is always orange. In linear light, turn that part to the colour arriving here and add what the
+// sources reflect off the pixel's own colour. open: how much of the sky's light reaches the pixel.
+static float3 lampRecolour(constant Uniforms& u, float3 c, float3 surfaceColor, float3 light, float day, float open) {
+    float brightest = max3(light.r, light.g, light.b);
+    float share = 0.85 * brightest / (brightest + 0.03 + 0.5 * open) * (1 - 0.85 * day);
+    float3 turned = toDisplay(toLinear(c) * mix(float3(1), light / brightest * 1.3, share));
+    return lampLit(turned, surfaceColor, light * (1 - 0.7 * day));
+}
+
+// an entity's texture colour is its picture with vanilla's light divided back out, roughly
+static float3 bodyColor(constant Uniforms& u, float3 base, float3 light) {
+    return saturate(base / clamp(luma(u.ambient.rgb) + 0.04 + 1.5 * max3(light.r, light.g, light.b), 0.3, 1.0));
+}
+
+// The first-person hand is drawn after everything else, beside the camera: one choice of sources and one shadow ray
+// each, from the eye, serve all of its pixels, so it is lit steadily with no denoiser.
+struct HandLamps {
+    float4 info;  // how many, sun visibility, sky's reach
+    Lamp lamps[8];
+};
+
+kernel void handPickKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration_structure accel [[buffer(1)]],
+                           const device Quad* quads [[buffer(3)]], const device Lamp* lamps [[buffer(7)]],
+                           device HandLamps& out [[buffer(5)]]) {
+    Scene s = {accel, quads};
+    float3 eye = u.camOff.xyz;
+    int count = 0;
+    float weight[8];
+    for (int i = 0; i < int(u.p11.x); i++) {
+        float3 c = lampGives(lamps[i], eye, float3(0), true, true);
+        float w = max3(c.x, c.y, c.z);
+        if (w < 0.004 || (count == 8 && w <= weight[7])) continue;
+        int at = min(count, 7);
+        for (; at > 0 && weight[at - 1] < w; at--) weight[at] = weight[at - 1], out.lamps[at] = out.lamps[at - 1];
+        weight[at] = w;
+        out.lamps[at] = lamps[i];
+        count = min(count + 1, 8);
+    }
+    for (int k = 0; k < count; k++) {
+        float3 to = out.lamps[k].pos.xyz - eye;
+        float d = length(to);
+        float3 dir = to / max(d, 1e-4);
+        Hit h = trace(s, eye, dir, d, SOLID);
+        float gone = 0;
+        for (int step = 0; step < 4 && h.hit && h.ice; step++) {
+            gone += h.t + 0.01;
+            h = trace(s, eye + dir * gone, dir, max(d - gone, 0.0), SOLID);
+        }
+        bool hidden = h.hit && !(h.emit > 0 && d - h.t - gone < 4);
+        out.lamps[k].col.rgb *= hidden ? float3(0) : glassTint(s, u, eye, dir, d);
+    }
+    bool sun = sunUp(u) && !trace(s, eye, u.sunDir.xyz, 256, SOLID).hit;
+    out.info = float4(count, sun, trace(s, eye, float3(0, 1, 0), 256, SOLID).hit ? 0.15 : 1.0, 0);
+}
+
+// u.invViewProj is the hand's own here; its depth was cleared first, so whatever has depth is the hand
+kernel void handKernel(constant Uniforms& u [[buffer(0)]], const device HandLamps& h [[buffer(5)]],
+                       texture2d<float, access::read> color [[texture(0)]],
+                       depth2d<float, access::read> depthTex [[texture(1)]],
+                       texture2d<float, access::write> out [[texture(2)]], uint2 id [[thread_position_in_grid]]) {
+    float4 c = color.read(id);
+    float d = depthTex.read(id);
+    if (!isSky(d)) {
+        float2 uv = (float2(id) + 0.5) / float2(out.get_width(), out.get_height());
+        float3 rel = unproject(u, uv, d), n = depthNormal(u, depthTex, int2(id), rel, normalize(rel));
+        float3 light = 0;
+        for (int k = 0; k < int(h.info.x); k++) light += lampGives(h.lamps[k], u.camOff.xyz + rel, n, false, true);
+        float day = saturate(dot(u.sunColor.rgb, float3(0.333))) * h.info.y * u.sunColor.w;
+        if (max3(light.r, light.g, light.b) > 0)
+            c.rgb = lampRecolour(u, c.rgb, bodyColor(u, c.rgb, light), light, day, luma(u.skyLight.rgb) * h.info.z);
+    }
+    out.write(c, id);
+}
 
 // roughness above this has no visible mirror image: reflections fade out towards it
 static float reflFade(float rough) { return 1 - smoothstep(0.7, 0.85, rough); }
@@ -2001,7 +2112,7 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
             float3 albedo = saturate(c * lift);
             c *= min(min(ours, 1.25) * lift, 3.0);  // capped: particles and rain sit on this depth too
             // lamp light falls mostly on the block's average colour, as in the normal mode, or dark rooms turn gritty
-            c += mix(m.rgb * 0.9, albedo, saturate(dot(c, float3(0.333)) * 3)) * r.rgb * l.a * saturate(1 - c);
+            c = lampLit(c, mix(m.rgb * 0.9, albedo, saturate(0.5 + dot(c, float3(0.333)) * 3)), r.rgb * l.a);
         }
         float3 base = c;
         bool glowing = isLava(nearGeom, nearMat);  // lava lights itself: no occlusion or sun shadow on it
@@ -2030,13 +2141,17 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
         if (!exact) c += base * l.rgb * u.p1.x * saturate(1 - base);  // only into the headroom, so it can't clip
         float brightest = max3(r.r, r.g, r.b);
         if (!exact && brightest > 0 && !waterPx && tag < 3.5) {
-            // vanilla block light is always orange: recolour it to the light that really arrives here
+            // Entities, items, plants and terrain without exclusive lighting keep vanilla's picture, whose block light
+            // is always orange. In linear light, turn that part to the colour arriving here and add what the lamps
+            // reflect off the pixel's own colour: texture and material stay, and sky light dilutes it smoothly.
             float day = saturate(dot(u.sunColor.rgb, float3(0.333))) * r.a * u.sunColor.w;
-            float share = saturate(brightest * 6) * (1 - 0.85 * day);
-            c *= mix(float3(1), r.rgb / brightest * 1.15, 0.85 * share);
-            // the light itself falls on the surface's own colour, which survives where the picture is black
-            float3 surfaceColor = mix(m.rgb * 0.9, base, saturate(dot(base, float3(0.333)) * 3));
-            c += surfaceColor * r.rgb * saturate(1 - c) * (1 - 0.7 * day);
+            // the sky's share of the pixel is not the lamps' to recolour
+            float3 at_ = ray_ * dist + u.camOff.xyz;
+            float open = luma(u.skyLight.rgb) * (aboveRoof(u, roof, at_) > -0.06 ? 1.0 : 0.15);
+            // an entity's texture colour is its picture with vanilla's light divided back out, roughly
+            float3 surfaceColor = dot(nearMat.rgb, float3(1)) < 0.05 ? bodyColor(u, base, r.rgb)
+                                : mix(m.rgb * 0.9, base, saturate(dot(base, float3(0.333)) * 3));
+            c = lampRecolour(u, c, surfaceColor, r.rgb, day, open);
         }
         if (waves) {
             float light_ = saturate(dot(u.sunColor.rgb, float3(0.333))) * r.a;
