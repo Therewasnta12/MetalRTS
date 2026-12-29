@@ -737,10 +737,20 @@ kernel void waveKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration
     field.write(float4(swell + height, saturate(crash * 0.5 + max(height - 0.4, 0.0) * 3), 0, 0), id);
 }
 
-// Bright web of focused light on whatever lies under water: the borders between drifting cells, about a block wide.
-static float caustic(float2 p, float t) {
-    p += (vnoise(p, int2(211, 197), float2(t * 0.3, -t * 0.2)) - 0.5) * 0.9;
-    float2 q = p * (640.0 / 512), f = fract(q);
+// Sunlight focused by ripples onto what lies under water, as extra light: 0 under still water, high on the thin
+// filaments, a little below 0 between them. A net of cell borders, each point moved as far as the slopes of the
+// travelling waves above bend its ray, so the filaments curve, stretch and pinch with them. p is where the ray to the
+// sun leaves the water (wraps at 512), blur the width of a pixel there. Speeds are per hour, like the time.
+static float caustic(float2 p, float t, float depth, float blur) {
+    constexpr float2 wave[4] = {float2(131, 57), float2(-79, 191), float2(-307, -131), float2(89, -397)};
+    constexpr float speed[4] = {853, 1049, 1409, 1613};
+    float2 bent = p;
+    constexpr float reach[4] = {0.2, 0.16, 0.11, 0.09};
+    for (int i = 0; i < 4; i++) {
+        float2 k = wave[i] * (2 * M_PI_F / 512);
+        bent += normalize(k) * (reach[i] * sin(dot(k, p) - t * speed[i] * (2 * M_PI_F / 3600) + i * 1.7));
+    }
+    float2 q = bent * (640.0 / 512), f = fract(q);
     int2 i = (int2(floor(q)) % 640 + 640) % 640;
     float f1 = 8, f2 = 8;  // squared distances to the two nearest cell centres
     for (int y = -1; y <= 1; y++)
@@ -750,7 +760,7 @@ static float caustic(float2 p, float t) {
             uint h = uint(c.x) * 374761393u + uint(c.y) * 668265263u;
             h = (h ^ (h >> 13)) * 1274126177u;
             float2 r = float2(h >> 16, h & 0xffffu) / 65535;
-            float2 centre = float2(x, y) + 0.5 + 0.38 * sin(t * (0.7 + r) + r.yx * 6.2831);
+            float2 centre = float2(x, y) + 0.5 + 0.38 * sin(t * (2 * M_PI_F / 3600) * floor(300 + r * 600) + r.yx * 6.2831);
             float d = length_squared(centre - f);
             if (d < f1) {
                 f2 = f1;
@@ -759,7 +769,12 @@ static float caustic(float2 p, float t) {
                 f2 = min(f2, d);
             }
         }
-    return pow(saturate(1 - (sqrt(f2) - sqrt(f1)) * 1.6), 4.0) * 0.8;
+    // thin where the light has just gathered, wider and weaker deeper down or where a pixel cannot hold it
+    float thin = 0.055, width = thin + depth * 0.012 + blur * 0.8, gap = (sqrt(f2) - sqrt(f1)) / width;
+    float light = 1 / (1 + gap * gap);
+    light *= light * (0.35 + 1.3 * f1);  // uneven: brightest where filaments meet
+    float mean = width * 1.1;
+    return (light - mean) * min(thin * 2 / width, 1.0) * saturate(1.4 - blur * 2.5) * saturate(depth * 0.8);
 }
 
 static float3 finite(float3 v) { return select(v, float3(0), isnan(v) || isinf(v)); }
@@ -2072,12 +2087,34 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
         }
         c = toDisplay(lit);
         // depth under a water pixel is the floor, since water writes none
-        if (!lean && (waterPx || u.p5.w > 0.5) && d > 0 && !isSky(d) && u.sunColor.w > 0.5 && dist < 64 && u.p7.y > 0 && r.a > 0) {
-            float3 floorAt = unproject(u, uv, d) + u.camOff.xyz;
-            float web = caustic(floorAt.xz + u.p6.xy, u.p6.z);
-            // shallow water bends light too little to gather it: none at one block deep, full from three
-            if (waterPx) web *= smoothstep(1.0, 3.0, ray_.y * dist - (floorAt.y - u.camOff.y));
-            c += base * u.sunColor.rgb * web * 0.45 * u.p7.y * r.a * saturate(1 - dist / 64);
+        if (!lean && (waterPx || u.p5.w > 0.5) && d > 0 && !isSky(d) && u.sunColor.w > 0.5 && u.p7.y > 0 && r.a > 0
+            && u.sunDir.y > 0) {
+            float3 seenAt = unproject(u, uv, d), floorAt = seenAt + u.camOff.xyz;
+            float len = length(seenAt);
+            // the ray to the sun bends at the surface, so under water it stands steeper
+            float3 sun = float3(u.sunDir.x / 1.333, 0, u.sunDir.z / 1.333);
+            sun.y = sqrt(1 - dot(sun.xz, sun.xz));
+            // from inside the water only the sea's level is known; a lake above it counts as two blocks deep
+            float deep = (waterPx ? u.camOff.y + ray_.y * dist : u.p10.y - 0.6) - floorAt.y;
+            if (!waterPx && deep < -0.5) deep = 2;
+            if (deep > 0.1 && len < 64) {
+                float2 up = sun.xz * (deep / sun.y), entry = floorAt.xz + up;
+                // the swell and wakes on the surface above push the net around
+                float2 rel = entry - u.camOff.xz;
+                float h0 = waveAt(field, u, rel).x;
+                float2 slope = float2(waveAt(field, u, rel + float2(CELL, 0)).x - h0,
+                                      waveAt(field, u, rel + float2(0, CELL)).x - h0) / CELL;
+                float2 bent = slope * (u.p8.y * 0.25 * min(deep, 6.0));
+                float pixel = len * length(normalize(unproject(u, uv + float2(1.0 / out.get_width(), 0), 0.5)) - ray_)
+                            / max(abs(ray_.y), 0.3);
+                float web = caustic(entry + bent + u.p6.xy, u.p6.z, deep, pixel);
+                // the surface's sun (r.a) misses ledges and overhangs below it: one short ray, only where it shows
+                if (waterPx && web > 0.03
+                    && !clearPath({accel, quads}, floorAt - ray_ * 0.05, sun, min(deep / sun.y, 24.0))) web = 0;
+                float3 kept = exp(-float3(0.22, 0.055, 0.04) * deep - deep / 14) * smoothstep(0.1, 0.7, deep);
+                c = max(c + base * u.sunColor.rgb * kept * web * 0.6 * u.p7.y * r.a * saturate(u.sunDir.y * 2.5)
+                        * saturate(2 - len / 32), 0.0);
+            }
         }
         if (waves) {
             float light_ = saturate(dot(u.sunColor.rgb, float3(0.333))) * r.a;
