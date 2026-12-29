@@ -68,49 +68,6 @@ pub unsafe extern "C" fn metalrt_select_lamps(
     )
 }
 
-/// Cells a side and blocks a cell of the lamp grid; rt.metal reads the same layout.
-const GRID: usize = 16;
-const CELL: f32 = 8.0;
-
-/// # Safety
-/// `lamps` holds `count` (at most 256) lamps of 8 floats, `origin` 3 floats, `out` GRID^3 * 8 words.
-#[no_mangle]
-pub unsafe extern "C" fn metalrt_lamp_grid(lamps: *const f32, count: usize, origin: *const f32, out: *mut u32) {
-    grid(
-        slice::from_raw_parts(lamps, count * 8),
-        &*(origin as *const [f32; 3]),
-        slice::from_raw_parts_mut(out, GRID * GRID * GRID * 8),
-    )
-}
-
-/// One bit per lamp in every cell its range touches, so the shader still meets lamps in list order.
-fn grid(lamps: &[f32], origin: &[f32; 3], out: &mut [u32]) {
-    out.fill(0);
-    for (i, l) in lamps.chunks_exact(8).enumerate() {
-        let at = [l[0] - origin[0], l[1] - origin[1], l[2] - origin[2]];
-        let range = l[3] + 0.05; // a little over, for the GPU's rounding
-        let lo = at.map(|c| ((c - range) / CELL).floor().max(0.0) as usize);
-        let hi = at.map(|c| ((c + range) / CELL).floor().min((GRID - 1) as f32));
-        if hi.iter().any(|&c| c < 0.0) {
-            continue;
-        }
-        let gap = |axis: usize, cell: usize| {
-            let from = cell as f32 * CELL;
-            (from - at[axis]).max(at[axis] - from - CELL).max(0.0)
-        };
-        for z in lo[2]..=hi[2] as usize {
-            for y in lo[1]..=hi[1] as usize {
-                for x in lo[0]..=hi[0] as usize {
-                    let (dx, dy, dz) = (gap(0, x), gap(1, y), gap(2, z));
-                    if dx * dx + dy * dy + dz * dz < range * range {
-                        out[((z * GRID + y) * GRID + x) * 8 + i / 32] |= 1 << (i % 32);
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn distance(lamp: &[f32], eye: &[f64; 3]) -> f64 {
     let d = |i: usize| lamp[i] as f64 - eye[i];
     (d(0) * d(0) + d(1) * d(1) + d(2) * d(2)).sqrt()
@@ -181,31 +138,6 @@ mod tests {
         let order = [2, 4, 1, 0, 3];
         for (to, from) in order.into_iter().enumerate() {
             assert_eq!((positions[to * 12], data[to * 2]), (from, from));
-        }
-    }
-
-    #[test]
-    fn grid_lists_every_lamp_that_reaches_a_point() {
-        let mut seed = 1u32;
-        let mut random = |span: f32| {
-            seed = seed.wrapping_mul(48271) % 0x7fff_ffff;
-            seed as f32 / 0x7fff_ffff as f32 * span
-        };
-        let lamps: Vec<f32> = (0..256)
-            .flat_map(|_| [random(180.0) - 90.0, random(180.0) - 90.0, random(180.0) - 90.0, random(20.0), 1.0, 1.0, 1.0, 0.0])
-            .collect();
-        let origin = [-64.0; 3];
-        let mut out = vec![0u32; GRID * GRID * GRID * 8];
-        grid(&lamps, &origin, &mut out);
-        for _ in 0..20_000 {
-            let p = [random(128.0) - 64.0, random(128.0) - 64.0, random(128.0) - 64.0];
-            let c: Vec<usize> = (0..3).map(|a| (((p[a] - origin[a]) / CELL) as usize).min(GRID - 1)).collect();
-            let cell = ((c[2] * GRID + c[1]) * GRID + c[0]) * 8;
-            for (i, l) in lamps.chunks_exact(8).enumerate() {
-                if (0..3).map(|a| (l[a] - p[a]).powi(2)).sum::<f32>() < l[3] * l[3] {
-                    assert!(out[cell + i / 32] >> (i % 32) & 1 == 1, "lamp {i} missing at {p:?}");
-                }
-            }
         }
     }
 
