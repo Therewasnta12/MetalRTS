@@ -2111,6 +2111,20 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
                 float3 kept = exp(-float3(0.22, 0.055, 0.04) * deep - deep / 14) * smoothstep(0.1, 0.7, deep);
                 float3 add = base * u.sunColor.rgb * kept * web * 0.6 * u.p7.y * r.a * saturate(u.sunDir.y * 2.5)
                            * saturate(2 - len / 32);
+                // A wall turned from the sun takes little of it. The submerged face has no normal here: take it from
+                // the depth, on each axis from the neighbour nearer in depth, so edges do not bend it.
+                float3 side[2];
+                for (int axis = 0; axis < 2; axis++) {
+                    int2 step = int2(axis == 0, axis == 1), last = int2(out.get_width(), out.get_height()) - 1;
+                    uint2 ahead = uint2(clamp(int2(id) + step, int2(0), last)), back = uint2(clamp(int2(id) - step, int2(0), last));
+                    float da = depthTex.read(ahead), db = depthTex.read(back);
+                    bool forward = abs(da - d) < abs(db - d);
+                    float2 at2 = uv + float2(forward ? step : -step) / float2(last + 1);
+                    side[axis] = (unproject(u, at2, forward ? da : db) - seenAt) * (forward ? 1.0 : -1.0);
+                }
+                float3 n = normalize(cross(side[0], side[1]));
+                if (dot(n, ray_) > 0) n = -n;
+                add *= saturate(dot(n, sun) / sun.y);
                 // The surface's sun (r.a) misses ledges and overhangs below it: one short ray, only where a filament
                 // shows. Lit water alone darkens between them, or shade would keep a faint net.
                 if (waterPx) {
