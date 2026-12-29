@@ -30,6 +30,8 @@ final class Cutout {
     private static float[] cut(BakedQuad q, int step) {
         TextureAtlasSprite sprite = q.materialInfo().sprite();
         SpriteContents image = sprite.contents();
+        // a server's resource pack can bring huge checkered textures, and finding rectangles is quadratic in their number
+        step = Math.max(step, (Math.max(image.width(), image.height()) + 127) / 128);
         float[][] p = new float[4][], t = new float[4][]; // position, and texel within the sprite
         float left = Float.MAX_VALUE, top = Float.MAX_VALUE, right = -Float.MAX_VALUE, bottom = -Float.MAX_VALUE;
         for (int i = 0; i < 4; i++) {
