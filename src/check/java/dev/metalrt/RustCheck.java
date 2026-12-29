@@ -13,6 +13,7 @@ import java.util.Random;
 public final class RustCheck {
     public static void main(String[] args) throws Exception {
         Native.load();
+        check(Blood.describe().equals("rust"), "rust is the default, not " + Blood.describe());
         Random random = new Random(1);
         for (int run = 0; run < 2000; run++) {
             quads(random, run == 0 ? 0 : random.nextInt(300));
