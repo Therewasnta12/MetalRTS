@@ -1,161 +1,118 @@
 package dev.metalrt;
 
+import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.network.chat.Component;
 
-import java.util.List;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeUnit;
 
-/** Dark panel with a tab sidebar and one card per setting, in the manner of MetalRender's video settings. */
+/** An empty screen (frees the mouse, holds game input) under the settings window, a helper app built from settings.swift. */
 final class SettingsScreen extends Screen {
-    private static final int CARD = 26, GAP = 4, SIDE = 132, CONTROL = 110;
-    private static final int ACCENT = 0xFF4C8DFF, PANEL = 0xF0101218, TEXT = 0xFFE8ECF4, DIM = 0xFF8A93A6;
+    private static Path app;
 
     private final Screen parent;
-    private final List<String> tabs = Config.SETTINGS.stream().map(Config.Setting::section).distinct().toList();
-    private int tab, scroll;
-    private Config.Setting dragging;
-    private int left, top, right, bottom;
+    private final Queue<String> changes = new ConcurrentLinkedQueue<>();
+    private Process window;
+    private Thread reader;
 
     SettingsScreen(Screen parent) {
         super(Component.literal("MetalRT Ray Tracing"));
         this.parent = parent;
     }
 
+    private static Path app() throws IOException {
+        if (app != null) return app;
+        Path file = Files.createTempFile("metalrt-ui", "");
+        file.toFile().deleteOnExit();
+        try (InputStream in = SettingsScreen.class.getResourceAsStream("/metalrt-ui")) {
+            if (in == null) throw new IOException("metalrt-ui missing from jar");
+            Files.copy(in, file, StandardCopyOption.REPLACE_EXISTING);
+        }
+        if (!file.toFile().setExecutable(true)) throw new IOException("Cannot run " + file);
+        return app = file;
+    }
+
+    /** Whether the settings window is running. */
+    boolean windowOpen() {
+        return window != null && window.isAlive();
+    }
+
+    private static String json() {
+        Gson gson = new Gson();
+        JsonArray all = new JsonArray();
+        for (Config.Setting s : Config.SETTINGS) {
+            JsonObject o = gson.toJsonTree(s).getAsJsonObject();
+            o.addProperty("value", Config.get(s.key()));
+            all.add(o);
+        }
+        return gson.toJson(all);
+    }
+
+    /** Runs again on every resize, which only refreshes the values of the window already open. */
     @Override
     protected void init() {
-        int w = Math.min(width - 20, 460), h = Math.min(height - 20, 280);
-        left = (width - w) / 2;
-        top = (height - h) / 2;
-        right = left + w;
-        bottom = top + h;
-    }
-
-    private List<Config.Setting> shown() {
-        return Config.SETTINGS.stream().filter(s -> s.section().equals(tabs.get(tab))).toList();
-    }
-
-    private int listTop() {
-        return top + 26;
-    }
-
-    private int listBottom() {
-        return bottom - 24;
-    }
-
-    private static boolean in(double x, double y, int x0, int y0, int x1, int y1) {
-        return x >= x0 && x < x1 && y >= y0 && y < y1;
-    }
-
-    @Override
-    public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
-        g.fill(left, top, right, bottom, PANEL);
-        g.outline(left, top, right - left, bottom - top, 0xFF2A2F3D);
-        g.fill(left + 1, top + 1, right - 1, top + 22, 0xFF181B24);
-        g.text(font, "MetalRT", left + 10, top + 8, ACCENT);
-        g.text(font, "Ray Tracing", left + 14 + font.width("MetalRT"), top + 8, DIM);
-
-        for (int i = 0; i < tabs.size(); i++) {
-            int y = listTop() + i * 20;
-            boolean hover = in(mouseX, mouseY, left + 6, y, left + SIDE, y + 18);
-            if (i == tab || hover) g.fill(left + 6, y, left + SIDE, y + 18, i == tab ? 0xFF25304A : 0xFF1C202B);
-            if (i == tab) g.fill(left + 6, y, left + 8, y + 18, ACCENT);
-            g.text(font, font.plainSubstrByWidth(tabs.get(i), SIDE - 16), left + 12, y + 5, i == tab ? TEXT : DIM);
-        }
-
-        String help = "";
-        int x0 = left + SIDE + 8, x1 = right - 8;
-        g.enableScissor(x0, listTop(), x1, listBottom());
-        int y = listTop() - scroll;
-        for (Config.Setting s : shown()) {
-            boolean hover = in(mouseX, mouseY, x0, Math.max(y, listTop()), x1, Math.min(y + CARD, listBottom()));
-            if (hover) help = s.help();
-            g.fill(x0, y, x1, y + CARD, hover ? 0xFF232836 : 0xFF1A1E29);
-            g.text(font, s.label(), x0 + 8, y + 9, TEXT);
-            int v = Config.get(s.key());
-            int cx = x1 - CONTROL - 8;
-            if (s.isToggle()) {
-                int px = x1 - 34;
-                g.fill(px, y + 7, px + 26, y + 19, v != 0 ? ACCENT : 0xFF3A4050);
-                g.fill(px + (v != 0 ? 16 : 2), y + 9, px + (v != 0 ? 24 : 10), y + 17, 0xFFFFFFFF);
-            } else if (s.names() != null) {
-                g.fill(cx, y + 5, x1 - 8, y + 21, 0xFF2B3142);
-                g.centeredText(font, s.names()[v], cx + CONTROL / 2, y + 9, TEXT);
-            } else {
-                int knob = cx + (CONTROL - 4) * (v - s.min()) / (s.max() - s.min());
-                g.fill(cx, y + 17, x1 - 8, y + 19, 0xFF3A4050);
-                g.fill(cx, y + 17, knob, y + 19, ACCENT);
-                g.fill(knob, y + 14, knob + 4, y + 22, 0xFFFFFFFF);
-                g.centeredText(font, v + s.unit(), cx + CONTROL / 2, y + 4, DIM);
-            }
-            y += CARD + GAP;
-        }
-        g.disableScissor();
-
-        g.text(font, font.plainSubstrByWidth(help, right - left - 80), left + 10, bottom - 15, DIM);
-        boolean done = in(mouseX, mouseY, right - 60, bottom - 20, right - 8, bottom - 4);
-        g.fill(right - 60, bottom - 20, right - 8, bottom - 4, done ? 0xFF6AA2FF : ACCENT);
-        g.centeredText(font, "Done", right - 34, bottom - 16, 0xFFFFFFFF);
-    }
-
-    @Override
-    public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        double mx = event.x(), my = event.y();
-        if (in(mx, my, right - 60, bottom - 20, right - 8, bottom - 4)) {
+        try {
+            if (window == null) start();
+            window.getOutputStream().write((json() + "\n").getBytes(StandardCharsets.UTF_8));
+            window.getOutputStream().flush();
+        } catch (IOException e) {
+            MetalRT.LOG.error("Could not open the settings window", e);
             onClose();
-            return true;
         }
-        for (int i = 0; i < tabs.size(); i++) {
-            if (in(mx, my, left + 6, listTop() + i * 20, left + SIDE, listTop() + i * 20 + 18)) {
-                tab = i;
-                scroll = 0;
-                return true;
-            }
-        }
-        if (my < listTop() || my >= listBottom()) return false;
-        int y = listTop() - scroll;
-        for (Config.Setting s : shown()) {
-            if (in(mx, my, left + SIDE + 8, y, right - 8, y + CARD)) {
-                if (s.isToggle()) {
-                    Config.set(s.key(), Config.on(s.key()) ? 0 : 1);
-                } else if (s.names() != null) { // right click goes back
-                    int step = event.button() == 1 ? s.names().length - 1 : 1;
-                    Config.set(s.key(), (Config.get(s.key()) + step) % s.names().length);
-                } else if (mx >= right - 16 - CONTROL) {
-                    dragging = s;
-                    drag(mx);
-                }
-                return true;
-            }
-            y += CARD + GAP;
-        }
-        return false;
     }
 
-    private void drag(double mx) {
-        double t = Math.clamp((mx - (right - 16 - CONTROL)) / (CONTROL - 4), 0, 1);
-        Config.set(dragging.key(), dragging.min() + (int) Math.round(t * (dragging.max() - dragging.min())));
+    private void start() throws IOException {
+        window = new ProcessBuilder(app().toString()).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        BufferedReader out = window.inputReader(StandardCharsets.UTF_8);
+        reader = Thread.ofPlatform().daemon().start(() -> out.lines().forEach(changes::add));
     }
 
     @Override
-    public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
-        if (dragging == null) return false;
-        drag(event.x());
+    public void tick() {
+        sync();
+        if (!windowOpen()) onClose();
+    }
+
+    /** Applies what was changed in the window. */
+    private void sync() {
+        for (String line; (line = changes.poll()) != null; ) {
+            String[] pair = line.split("=");
+            Config.set(pair[0], Integer.parseInt(pair[1]));
+        }
+    }
+
+    // for when the game, not the window, has the keyboard
+    @Override
+    public boolean keyPressed(KeyEvent event) {
+        if (event.key() == InputConstants.KEY_I) {
+            onClose();
+        } else if (event.key() == InputConstants.KEY_Y) {
+            sync();
+            Config.set("enabled", Config.get("enabled") == 0 ? 1 : 0);
+            init();
+        } else {
+            return super.keyPressed(event);
+        }
         return true;
     }
 
+    // the game stays visible and unblurred behind the window, so changes can be judged
     @Override
-    public boolean mouseReleased(MouseButtonEvent event) {
-        dragging = null;
-        return false;
-    }
-
-    @Override
-    public boolean mouseScrolled(double x, double y, double dx, double dy) {
-        int max = Math.max(0, shown().size() * (CARD + GAP) - (listBottom() - listTop()));
-        scroll = Math.clamp(scroll - (int) (dy * 14), 0, max);
-        return true;
+    public void extractBackground(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
     }
 
     @Override
@@ -165,6 +122,19 @@ final class SettingsScreen extends Screen {
 
     @Override
     public void removed() {
+        if (window != null) {
+            try {
+                window.getOutputStream().close(); // the window exits
+                if (!window.waitFor(1, TimeUnit.SECONDS)) window.destroy();
+                reader.join(1000);
+            } catch (IOException e) {
+                window.destroy();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            sync();
+            window = null;
+        }
         Config.save();
     }
 }

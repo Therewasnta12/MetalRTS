@@ -37,16 +37,21 @@ final class SceneMesher {
     // shortcut: every upload resends all quads, so big scenes upload less often; send changed sections only if it stutters
 
     /** Per quad: 12 position floats (block coords within the section) and 2 data ints, split for bulk copies. */
-    record Mesh(int[] positions, int[] data, int quads, int version) {
+    /** lamps: x, y, z in the section, emitted light 0..1, packed rgb; five floats each */
+    record Mesh(int[] positions, int[] data, float[] lamps, int quads, int version) {
         static final int STRIDE = 14; // while building, both sit interleaved
 
         static Mesh of(int[] interleaved, int quads, int version) {
+            return of(interleaved, quads, new float[0], version);
+        }
+
+        static Mesh of(int[] interleaved, int quads, float[] lamps, int version) {
             int[] positions = new int[quads * 12], data = new int[quads * 2];
             for (int q = 0; q < quads; q++) {
                 System.arraycopy(interleaved, q * STRIDE, positions, q * 12, 12);
                 System.arraycopy(interleaved, q * STRIDE + 12, data, q * 2, 2);
             }
-            return new Mesh(positions, data, quads, version);
+            return new Mesh(positions, data, lamps, quads, version);
         }
     }
 
@@ -63,6 +68,8 @@ final class SceneMesher {
     boolean hasScene;
     float reach; // blocks that are really covered
     private int uploaded;
+    /** Block light sources of the uploaded scene, world position: x, y, z, strength, rgb. */
+    final List<float[]> lamps = new ArrayList<>();
     int sections; // in the last upload
     private long[] offsets = new long[0]; // every section in range, nearest first
 
@@ -84,6 +91,7 @@ final class SceneMesher {
             centre = Long.MIN_VALUE;
             hasScene = false;
             dirty = false;
+            lamps.clear();
             Native.setScene(vertices, data, 0, table, 0);
         }
         if (world == null) return;
@@ -166,7 +174,8 @@ final class SceneMesher {
         long key = SectionPos.asLong(sx, sy, sz);
         Mesh old = meshes.get(key);
         boolean real = !section.hasOnlyAir();
-        if (old != null && Arrays.equals(old.positions(), mesh.positions()) && Arrays.equals(old.data(), mesh.data()))
+        if (old != null && Arrays.equals(old.positions(), mesh.positions()) && Arrays.equals(old.data(), mesh.data())
+                && Arrays.equals(old.lamps(), mesh.lamps()))
             return real;
         meshes.put(key, mesh);
         if (old != null || mesh.quads() > 0) dirty = true;
@@ -178,6 +187,9 @@ final class SceneMesher {
         int quads = 0;
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         BlockPos.MutableBlockPos next = new BlockPos.MutableBlockPos();
+        // neighbouring sources of one colour merge per 4x4x4 cell: a lava lake is not thousands of lights
+        Map<Long, float[]> cells = new java.util.LinkedHashMap<>();  // x, y, z sums, light, rgb, count
+        Map<float[], List<float[]>> points = new java.util.IdentityHashMap<>();
         for (int y = 0; y < 16; y++)
             for (int z = 0; z < 16; z++)
                 for (int x = 0; x < 16; x++) {
@@ -193,12 +205,13 @@ final class SceneMesher {
                     boolean water = liquid && light == 0;
                     // shaped blocks (slabs, stairs, fences, doors...) use their outline; glass lets light through
                     List<AABB> boxes = cube || liquid || name.contains("glass") ? List.of()
-                            : !open ? state.getShape(level, pos).toAabbs()
+                            : !open || name.contains("portal") ? state.getShape(level, pos).toAabbs()
                             : light > 0 ? List.of(new AABB(0.35, 0.35, 0.35, 0.65, 0.65, 0.65)) : List.of();
                     if (!cube && !liquid && boxes.isEmpty()) continue;
                     int color = Materials.color(name, state.getMapColor(level, pos).col, light);
                     int props = Materials.props(name, water, light);
                     int count = cube || liquid ? 1 : boxes.size();
+                    int before = quads;
                     for (int box = 0; box < count; box++)
                         for (Direction dir : Direction.values()) {
                             float x0 = 0, y0 = 0, z0 = 0, x1 = 1, y1 = 1, z1 = 1;
@@ -224,11 +237,44 @@ final class SceneMesher {
                             if ((quads + 1) * Mesh.STRIDE > out.length) out = Arrays.copyOf(out, out.length * 2);
                             face(out, quads * Mesh.STRIDE, dir, x + x0, y + y0, z + z0, x + x1, y + y1, z + z1);
                             out[quads * Mesh.STRIDE + 12] = color;
-                            out[quads * Mesh.STRIDE + 13] = props | (((water ? 1 : 0) | dir.ordinal() << 1 | (state.getBlock() instanceof LeavesBlock ? 16 : 0)) << 24);
+                            out[quads * Mesh.STRIDE + 13] = props | (((water ? 1 : 0) | dir.ordinal() << 1 | (state.getBlock() instanceof LeavesBlock ? 16 : 0) | (light > 0 ? 32 : 0)) << 24);
                             quads++;
                         }
+                    if (light > 0 && quads > before) {  // only sources with a visible face
+                        int rgb = Materials.lightColor(name, state.getMapColor(level, pos).col);
+                        float[] c = cells.computeIfAbsent((long) rgb << 12 | (x >> 2) << 8 | (y >> 2) << 4 | z >> 2,
+                                k -> new float[6]);
+                        c[0] += x + 0.5f;
+                        // lava lights from above its surface, or the floor around a pool gets nothing
+                        float up = liquid ? 1.3f : boxes.isEmpty() ? 0.5f : (float) Math.min(boxes.get(0).maxY + 0.05, 0.7);
+                        c[1] += y + up;
+                        points.computeIfAbsent(c, k -> new ArrayList<>()).add(new float[] { x + 0.5f, y + up, z + 0.5f });
+                        c[2] += z + 0.5f;
+                        c[3] = Math.max(c[3], light / 15f);
+                        c[4] = rgb;
+                        c[5]++;
+                    }
                 }
-        return Mesh.of(out, quads, ++versions[0]);
+        float[] lamps = new float[cells.size() * 5];
+        int at = 0;
+        for (float[] c : cells.values()) {
+            // sit on the member nearest the middle: the middle itself can be inside a wall with torches on both sides
+            float[] best = null;
+            float bestD = Float.MAX_VALUE;
+            for (float[] q : points.get(c)) {
+                float dx = q[0] - c[0] / c[5], dy = q[1] - c[1] / c[5], dz = q[2] - c[2] / c[5];
+                if (dx * dx + dy * dy + dz * dz < bestD) {
+                    bestD = dx * dx + dy * dy + dz * dz;
+                    best = q;
+                }
+            }
+            lamps[at++] = best[0];
+            lamps[at++] = best[1];
+            lamps[at++] = best[2];
+            lamps[at++] = c[3] * Math.min((float) Math.sqrt(c[5]), 2);
+            lamps[at++] = c[4];
+        }
+        return Mesh.of(out, quads, lamps, ++versions[0]);
     }
 
     /** Four corners of one box face; Direction order matches FACE_N in rt.metal. */
@@ -300,6 +346,13 @@ final class SceneMesher {
             sections++;
         }
         this.sections = sections;
+        lamps.clear();
+        for (var e : sorted.subList(0, used)) {
+            float[] l = e.getValue().lamps();
+            for (int i = 0; i < l.length; i += 5)
+                lamps.add(new float[] { (SectionPos.x(e.getKey()) << 4) + l[i], (SectionPos.y(e.getKey()) << 4) + l[i + 1],
+                        (SectionPos.z(e.getKey()) << 4) + l[i + 2], l[i + 3], l[i + 4] });
+        }
         Native.setScene(vertices, data, uploaded, table, sections);
         hasScene = uploaded > 0;
     }

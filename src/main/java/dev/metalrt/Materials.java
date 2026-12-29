@@ -8,14 +8,25 @@ final class Materials {
     /** rgba8, red in the low byte. */
     static int color(String name, int mapColor, int light) {
         int rgb = mapColor;
-        if (light > 0) { // many light sources have no map colour
-            if (name.contains("soul")) rgb = 0x40C8FF;
-            else if (name.contains("redstone")) rgb = 0xFF3020;
-            else if (name.contains("sea_") || name.contains("beacon") || name.contains("end_rod")) rgb = 0xCFF4FF;
-            else if (name.contains("portal") || name.contains("amethyst")) rgb = 0xA050FF;
-            else rgb = 0xFFB060;
-        }
+        if (light > 0) rgb = lightColor(name, mapColor);  // for light sources this is the colour they emit
         return 0xFF000000 | (rgb & 0x00FF00) | (rgb >> 16 & 0xFF) | (rgb & 0xFF) << 16;
+    }
+
+    /** First match wins, so the specific names come before the general ones. */
+    private static final String[][] LIGHTS = {
+            { "end_portal", "30E0B0" }, { "end_gateway", "30E0B0" }, { "portal", "B040FF" }, { "soul", "30C8FF" },
+            { "redstone_lamp", "FFC070" }, { "redstone", "FF2010" }, { "copper_bulb", "FFB060" },
+            { "copper_torch", "60FF70" }, { "copper_lantern", "60FF70" }, { "copper_campfire", "60FF70" },
+            { "sea_lantern", "B0F0FF" }, { "sea_pickle", "B0FF90" }, { "conduit", "80E8FF" }, { "beacon", "D0F4FF" },
+            { "end_rod", "F0E8FF" }, { "glowstone", "FFD070" }, { "shroomlight", "FF9038" },
+            { "verdant_froglight", "90FFA0" }, { "pearlescent_froglight", "F0A0FF" }, { "ochre_froglight", "FFE060" },
+            { "lava", "FF5808" }, { "magma", "FF4808" }, { "fire", "FF8020" }, { "crying_obsidian", "9030FF" },
+            { "respawn_anchor", "A040FF" }, { "amethyst", "C080FF" }, { "sculk", "20D0D0" }, { "glow_lichen", "80E0B0" },
+            { "ender_chest", "40D0A0" }, { "torch", "FFA040" }, { "lantern", "FFA848" }, { "vines", "FFB030" } };
+
+    static int lightColor(String name, int mapColor) {
+        for (String[] l : LIGHTS) if (name.contains(l[0])) return Integer.parseInt(l[1], 16);
+        return 0xFFB060;
     }
 
     /** roughness, metalness, emission in bytes 0-2; byte 3 is filled by the mesher. */

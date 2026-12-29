@@ -52,14 +52,20 @@ final class Config {
         slider("farDistance", "Far terrain RT distance", 16, 192, 64, " chunks", "");
         toggle("f3", "Show info in F3", true, "");
         choice("debug", "Debug view", 0, "Show one layer of the effect.",
-                "Off", "Ambient occlusion", "Bounce light", "Sun shadow", "Reflections", "Normals", "Materials");
+                "Off", "Ambient occlusion", "Bounce light", "Sun shadow", "Reflections", "Normals", "Materials",
+                "Interpolated frame");
 
         section = "Global illumination";
         slider("lightBounces", "Light bounces", 0, 6, 1, "", "0 keeps only ambient occlusion.");
         slider("rays", "Rays per pixel", 1, 10, 1, "", "Less noise, slower.");
         slider("gi", "Bounce light strength", 0, 300, 100, "%", "");
         slider("sky", "Sky light strength", 0, 200, 40, "%", "");
-        slider("emissive", "Glowing block strength", 0, 300, 100, "%", "Torches, lava, glowstone and so on.");
+        slider("emissive", "Glowing block strength", 0, 300, 100, "%", "How brightly glowing surfaces shine and reflect.");
+        toggle("lamps", "Colored dynamic lights", true, "Every light source, held ones too, lights and shadows in its own colour.");
+        slider("lampIntensity", "Light source intensity", 0, 300, 100, "%", "How strongly torches and lamps light their surroundings.");
+        slider("lampRange", "Light source range", 50, 200, 125, "%", "How far that light reaches. Higher is slower.");
+        slider("lampLimit", "Light source limit", 16, 256, 64, "", "Lower is faster.");
+        slider("lampShadows", "Shadowed lights per pixel", 1, 8, 4, "", "Lights beyond the strongest ones are skipped.");
 
         section = "Ambient occlusion";
         slider("ao", "AO strength", 0, 100, 70, "%", "");
@@ -93,7 +99,11 @@ final class Config {
         slider("bloomThreshold", "Bloom threshold", 30, 100, 80, "%", "Brightness where glow starts.");
 
         section = "Image";
-        toggle("antiAlias", "Anti-aliasing (FXAA)", true, "Smooths jagged edges; costs very little.");
+        toggle("antiAlias", "Anti-aliasing", true, "Smooths jagged edges.");
+        choice("aaMode", "Anti-aliasing mode", 1, "TAA also calms shimmer. FXAA is cheaper and keeps no history.",
+                "FXAA", "TAA");
+        toggle("frameGen", "Frame interpolation", false,
+                "Shows an in-between frame before each real one. Needs VSync; adds a little delay.");
         toggle("tonemap", "Filmic tonemap", false, "");
         slider("exposure", "Exposure", 25, 200, 100, "%", "");
         slider("saturation", "Saturation", 0, 200, 100, "%", "");
@@ -101,6 +111,7 @@ final class Config {
         slider("vignette", "Vignette", 0, 100, 0, "%", "");
 
         section = "Denoiser";
+        toggle("denoiser", "Ray tracing denoiser", true, "Off shows the raw rays.");
         slider("temporal", "Temporal smoothing", 0, 97, 90, "%", "Higher is smoother but trails more.");
         slider("denoise", "Spatial filter passes", 0, 5, 3, "", "");
     }

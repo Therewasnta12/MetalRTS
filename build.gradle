@@ -43,9 +43,18 @@ tasks.register('compileNative', Exec) {
             '-o', nativeDir.get().file('jar/libmetalrt.dylib').asFile.path
 }
 
+tasks.register('compileUI', Exec) {
+    inputs.file 'src/main/native/settings.swift'
+    outputs.file nativeDir.map { it.file('ui/metalrt-ui') }
+    doFirst { nativeDir.get().dir('ui').asFile.mkdirs() }
+    commandLine 'xcrun', '--sdk', 'macosx', 'swiftc', '-target', 'arm64-apple-macos26.0', '-O', '-parse-as-library',
+            'src/main/native/settings.swift', '-o', nativeDir.get().file('ui/metalrt-ui').asFile.path
+}
+
 processResources {
     dependsOn 'checkShaders'
     from(tasks.named('compileNative'))
+    from(tasks.named('compileUI'))
     from('src/main/native/rt.metal')
     inputs.property 'version', project.version
     filesMatching('fabric.mod.json') { expand version: project.version }
