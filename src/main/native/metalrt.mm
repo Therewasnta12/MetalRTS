@@ -23,6 +23,7 @@ static RtPipelines gPipes;
 // Passes a setting can leave off; their pipelines are built when first asked for. Everything else is built at startup.
 static NSArray<NSString *> *const kReflect = @[ @"reflectKernel", @"reflectClearKernel", @"reflectTilesKernel", @"reflectTemporalKernel", @"reflectBlurKernel" ];
 static NSArray<NSString *> *const kSun = @[ @"sunKernel" ];
+static NSArray<NSString *> *const kHand = @[ @"handPickKernel", @"handKernel" ];
 static NSArray<NSString *> *const kShadowMap = @[ @"shadowMapKernel" ];
 static NSArray<NSString *> *const kRoof = @[ @"roofKernel", @"precipKernel" ];
 static NSArray<NSString *> *const kMotion = @[ @"motionKernel", @"taaKernel", @"interpKernel" ];
@@ -120,7 +121,7 @@ static std::vector<float> gEntityVerts;  // posed entity quads, replaced every f
 static id<MTLTexture> gWave[2], gField, gCount[2];  // water simulation, denoiser history length
 static id<MTLTexture> gMotion[2], gWorld[2], gTaa[2], gFinal, gInterp;  // anti-aliasing and frame interpolation
 static std::vector<float> gEntityPrev;
-static Frame gExtra[9];  // up to three a frame: sky, in-between frame, restore
+static Frame gExtra[12];  // up to four a frame: sky, hand, in-between frame, restore
 static const int INFO = 192, DEBUG_VIEW = 48 + 9 * 4;  // p4.x
 static std::atomic<float> gInterpMs{0};  // index of info.x in the uniforms, set below
 static int gExtraIdx = 0, gStreak = 0;  // frames in a row with usable motion
@@ -183,7 +184,7 @@ static void warmUp(NSData *metallib, bool reflections) {
     if (gWarmError) return;
     NSMutableArray<NSString *> *core = [NSMutableArray new];
     NSMutableSet<NSString *> *optional = [NSMutableSet new];
-    for (NSArray *group in @[ kReflect, kSun, kShadowMap, kRoof, kMotion, kCamera, kDenoiser ]) [optional addObjectsFromArray:group];
+    for (NSArray *group in @[ kReflect, kSun, kShadowMap, kRoof, kMotion, kCamera, kDenoiser, kHand ]) [optional addObjectsFromArray:group];
     for (NSString *name in gPipes.library.functionNames)
         // splashes are drawn, see makeSplashPipes
         if ([gPipes.library newFunctionWithName:name].functionType == MTLFunctionTypeKernel && ![optional containsObject:name])
@@ -875,6 +876,11 @@ extern "C" JNIEXPORT void JNICALL JNI(setScene)(JNIEnv *env, jclass, jobject ver
 extern "C" JNIEXPORT void JNICALL JNI(setLights)(JNIEnv *env, jclass, jobject lights, jint count) {
     float *v = (float *)env->GetDirectBufferAddress(lights);
     gLights.assign(v, v + (size_t)count * 8);
+    // the source colours are sRGB; lighting adds up in linear light. Hue is decoded, strength kept.
+    for (size_t i = 0; i < gLights.size(); i += 8) {
+        float *c = &gLights[i + 4], most = MAX(c[0], MAX(c[1], c[2]));
+        for (int k = 0; most > 0 && k < 3; k++) c[k] = most * powf(c[k] / most, 2.2f);
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL JNI(setFluids)(JNIEnv *env, jclass, jobject data, jint bytes) {
@@ -892,7 +898,7 @@ extern "C" JNIEXPORT void JNICALL JNI(setEntities)(JNIEnv *env, jclass, jobject 
 static bool submitExtra(id<MTL4CommandQueue> queue, NSArray<id<MTLTexture>> *textures,
                         void (^encode)(id<MTL4ComputeCommandEncoder>, Frame &),
                         std::atomic<float> *timing = nullptr, const float *cine = nullptr) {
-    Frame &f = gExtra[gExtraIdx = (gExtraIdx + 1) % 9];
+    Frame &f = gExtra[gExtraIdx = (gExtraIdx + 1) % 12];
     if (f.done && ![gFrameDone waitUntilSignaledValue:f.done timeoutMS:4000]) return false;
     if (gProfile) collect(f);
     [f.allocator reset];
@@ -925,6 +931,62 @@ static bool submitExtra(id<MTL4CommandQueue> queue, NSArray<id<MTLTexture>> *tex
     f.done = ++gFrameValue;
     [queue signalEvent:gFrameDone value:f.done];
     return true;
+}
+
+// Lamp light on the first-person hand, which the renderer draws after our frame. invViewProj is the hand's own.
+extern "C" JNIEXPORT void JNICALL JNI(hand)(JNIEnv *env, jclass, jlong mrContext, jlong colorHandle, jlong depthHandle,
+                                            jobject invViewProj) {
+    @autoreleasepool {
+        id<MTLTexture> color = (__bridge id<MTLTexture>)(void *)colorHandle;
+        id<MTLTexture> depth = (__bridge id<MTLTexture>)(void *)depthHandle;
+        id<MTLBuffer> world = gFrames[gFrame].constants;  // the uniforms as this frame's passes saw them
+        if (!color || !depth || !gAccel || !gOut || color.width != gOut.width || color.height != gOut.height ||
+            color.pixelFormat != gOut.pixelFormat || depth.width != color.width || depth.height != color.height ||
+            !gPipes.want(kHand) || gPipes.error(kHand)) return;
+        if (!(color.usage & depth.usage & MTLTextureUsageShaderRead)) {
+            static bool said = false;
+            if (!said) NSLog(@"MetalRT: the hand's textures cannot be read by a shader"), said = true;
+            return;
+        }
+        id<MTL4CommandQueue> queue = frameQueueOf(mrContext, color.device);
+        if (!queue) return;
+        matrix_float4x4 matrix;
+        memcpy(&matrix, env->GetDirectBufferAddress(invViewProj), sizeof(matrix));
+        id<MTLBuffer> lights = [gDevice newBufferWithBytes:gLights.data() length:gLights.size() * 4
+                                                   options:MTLResourceStorageModeShared];
+        id<MTLBuffer> picked = [gDevice newBufferWithLength:16 + 8 * 32 options:MTLResourceStorageModePrivate];
+        id<MTLBuffer> quads = gQuads;
+        id<MTLAccelerationStructure> accel = gAccel;
+        NSArray *textures = @[ color, depth, gOut ];
+        submitExtra(queue, textures, ^(id<MTL4ComputeCommandEncoder> enc, Frame &f) {
+            memcpy(f.constants.contents, world.contents, 1024);
+            memcpy(f.constants.contents, &matrix, sizeof(matrix));
+            f.keep = @[ textures, lights, picked, quads, accel, gUsed, gSceneResident ];
+            [f.resident addAllocation:lights];
+            [f.resident addAllocation:picked];
+            [f.resident addAllocation:quads];
+            [f.resident commit];
+            [f.cb useResidencySet:gSceneResident];
+            [gTable setAddress:f.constants.gpuAddress atIndex:0];
+            [gTable setResource:accel.gpuResourceID atBufferIndex:1];
+            [gTable setAddress:quads.gpuAddress atIndex:3];
+            [gTable setAddress:picked.gpuAddress atIndex:5];
+            [gTable setAddress:lights.gpuAddress atIndex:7];
+            [gTable setTexture:color.gpuResourceID atIndex:0];
+            [gTable setTexture:depth.gpuResourceID atIndex:1];
+            [gTable setTexture:gOut.gpuResourceID atIndex:2];
+            [enc setArgumentTable:gTable];
+            stamp(enc, f, "start");
+            [enc setComputePipelineState:gPipes.get(@"handPickKernel")];
+            [enc dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+            barrier(enc);
+            [enc setComputePipelineState:gPipes.get(@"handKernel")];
+            [enc dispatchThreads:MTLSizeMake(color.width, color.height, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+            barrier(enc);
+            copy(enc, @[ gOut ], @[ color ]);
+            stamp(enc, f, "hand");
+        });
+    }
 }
 
 // Replaces the finished picture with the in-between frame; the finished one is kept for restore().
@@ -1004,7 +1066,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(release)(JNIEnv *, jclass) {
         // Metal 4 retains nothing: wait, without blocking, until the last frame using these is done
         if (gFrameDone && gFrameDone.signaledValue < gFrameValue) return false;
         for (Frame *frames : {gFrames, gExtra})
-            for (int i = 0; i < (frames == gFrames ? 3 : 9); i++) {
+            for (int i = 0; i < (frames == gFrames ? 3 : 12); i++) {
                 frames[i].keep = nil;
                 [frames[i].resident removeAllAllocations];
                 [frames[i].resident commit];
