@@ -159,6 +159,7 @@ struct Hit {
     float rough, metal, emit;
     bool water, leaves, glass, ice, listed, plant;
     uint face, lightmap;
+    uint churn;  // water: sides a fall comes down on
 };
 
 constant float3 FACE_N[6] = {float3(0, -1, 0), float3(0, 1, 0), float3(0, 0, -1),
@@ -166,6 +167,8 @@ constant float3 FACE_N[6] = {float3(0, -1, 0), float3(0, 1, 0), float3(0, 0, -1)
 
 // Quads are sorted into structures by kind, so a ray skips water or glass without ever touching it.
 constant uint SOLID = 1, GLASS = 2, WATER = 4;
+
+static bool lavaColor(float3 albedo) { return all(abs(albedo - float3(1, 0.345, 0.031)) < 0.02); }  // from Materials
 
 static Hit trace(Scene s, float3 o, float3 d, float maxT, uint mask) {
     Hit h = {};
@@ -194,11 +197,16 @@ static Hit trace(Scene s, float3 o, float3 d, float maxT, uint mask) {
     h.glass = (flags & 32) != 0;
     h.ice = (flags & 64) != 0;
     h.listed = (flags & 128) != 0;
-    if (h.water) {  // the mesher stores the slope where other blocks have these two
+    bool lava = !h.water && h.emit > 0 && lavaColor(h.albedo);
+    if (h.water || lava) {  // the mesher stores the slope where other blocks have these two
         float2 slope = (m.xy * 255 - 127) / 127;
-        h.rough = 0.03;
-        h.metal = 0.02;
+        h.rough = lava ? 0.9 : 0.03;
+        h.metal = lava ? 0.04 : 0.02;
         if (h.face == 1) h.n = normalize(float3(-slope.x, 1, -slope.y));
+    }
+    if (h.water) {
+        h.churn = uint(m.z * 255 + 0.5);
+        h.emit = 0;
     }
     return h;
 }
@@ -553,6 +561,53 @@ static float waveHeight(float2 p, float t, float dist, int layers, thread float&
     return h + 0.3 * crash;
 }
 
+// Noise carried downhill. tilt is the surface normal's x and z; cells are (along the flow, across it) per 512
+// blocks; still is the drift where the surface is level. Four fixed directions are blended by the slope: scrolling
+// along the slope itself would jump by time x the change between two quads.
+static float flowNoise(float2 p, int2 cells, float2 tilt, float t, float speed, float2 still) {
+    float level = 1 - saturate(length(tilt) * 4);  // gently: one fluid level is a slope of 0.11
+    float sum = 0, square = 0;
+    for (int k = 0; k < 4; k++) {
+        float2 dir = float2(k < 2 ? k * 2 - 1 : 0, k < 2 ? 0 : k * 2 - 5);
+        float w = dot(tilt, dir);
+        if (w <= 0) continue;
+        int2 c = k < 2 ? cells : cells.yx;
+        sum += w * (vnoise(p, c, -dir * speed * t * float2(c) / 512) - 0.5);
+        square += w * w;
+    }
+    float flowing = square > 0 ? sum / sqrt(square) : 0;
+    float resting = level > 0 ? vnoise(p, cells, still * t * float2(cells) / 512) - 0.5 : 0;
+    return 0.5 + mix(flowing, resting, level);
+}
+
+// Streaks falling down an upright face. at: along the face and world height; speed in blocks a second.
+static float fallNoise(float2 at, int2 cells, float t, float speed) {
+    return vnoise(at, cells, float2(0, speed * t * cells.y / 512));
+}
+
+// Heat of a lava surface, 0 cold crust to 1 fresh melt: dark plates drifting apart along winding bright cracks.
+static float lavaHeat(float3 p, float2 world, float height, float3 n, float t, float dist) {
+    bool upright = abs(n.y) < 0.5;
+    float2 warp = float2(vnoise(world, int2(131, 137), float2(t * 0.011, t * 0.007)),
+                         vnoise(world.yx, int2(149, 127), float2(-t * 0.008, t * 0.012))) - 0.5;
+    float seam, patch;
+    if (upright) {
+        float2 at = float2(world.x + world.y + warp.x, height + warp.y * 0.5);
+        seam = fallNoise(at, int2(761, 307), t, 0.55);
+        patch = fallNoise(at, int2(269, 113), t, 0.4);
+    } else {
+        float2 at = world + warp * 1.6;
+        patch = flowNoise(at, int2(131, 139), n.xz, t, 0.2, float2(-0.015, 0.022));
+        // bent once more by the patches, so the cracks do not follow the noise's square lattice
+        seam = flowNoise(at + float2(patch - 0.5, 0.5 - patch) * 2.2, int2(373, 359), n.xz, t, 0.3, float2(0.03, 0.017));
+    }
+    float crack = pow(saturate(1 - abs(seam * 2 - 1) * 1.6), 3.0);
+    crack = mix(0.22, crack, saturate(1.5 - dist / 48));  // far lines would only shimmer
+    float melt = smoothstep(0.62, 0.85, patch);  // open pools
+    float breath = 0.9 + 0.1 * sin(t * 0.8 + patch * 19);
+    return saturate((0.16 + crack * (0.35 + 0.7 * patch) + melt * 0.45 + (upright ? 0.2 : length(n.xz) * 0.35)) * breath);
+}
+
 // One thing that hit a fluid. Everything it causes is a function of its age, so nothing is simulated or stored.
 struct FluidEvent {
     float4 pos;   // surface point in mesh space, cavity radius
@@ -665,7 +720,6 @@ static float3 molten(float heat) {
                float3(1.0, 0.80, 0.32), smoothstep(0.4, 1.0, heat));
 }
 
-static bool lavaColor(float3 albedo) { return all(abs(albedo - float3(1, 0.345, 0.031)) < 0.02); }  // from Materials
 static bool isLava(float4 geom, float4 mat) { return geom.w >= 0 && length_squared(geom.xyz) > 12 && lavaColor(mat.rgb); }
 
 constant float CELL = 0.5;  // blocks per water simulation cell; 512 cells
@@ -684,6 +738,12 @@ static float3 waveNormal(texture2d<float, access::sample> field, constant Unifor
         float2 r = float2(vnoise(w, int2(389, 331), float2(u.p6.z * 0.9, u.p6.z * 0.5)),
                           vnoise(w.yx, int2(331, 389), float2(-u.p6.z * 0.6, u.p6.z))) - 0.5;
         grad += r * 0.2 * (1 - dist / 32);
+    }
+    if (dist < 64) {  // a longer chop running across the ripples
+        float2 w = rel + u.camOff.xz + u.p6.xy;
+        float2 r = float2(vnoise(w, int2(149, 167), float2(-u.p6.z * 0.23, u.p6.z * 0.31)),
+                          vnoise(w.yx, int2(181, 139), float2(u.p6.z * 0.29, -u.p6.z * 0.19))) - 0.5;
+        grad += r * 0.12 * (1 - dist / 64);
     }
     grad *= strength * saturate(1 - dist / 128);
     return normalize(float3(-grad.x, 1, -grad.y));
@@ -1113,7 +1173,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
     outLight.write(rest ? float4(0, 0, 0, -1) : float4(finite(gi), ao), id);
     outRefl.write(float4(finite(lamp), sun), id);
     // the normal's length tags the material: 2 water, 3 metal, 4 glowing, below 1.5 plain with F0 = length - 1
-    float tag = water ? 2 : surf.hit && surf.emit > 0 ? 4 : surf.hit && metal > 0.5 && u.p2.x > 0.5 && u.p2.z > 0.5 ? 3 : surf.hit && metal < 0.5 ? 1 + metal : 1.04;
+    float tag = water ? 2 + 0.02 * surf.churn : surf.hit && surf.emit > 0 ? 4 : surf.hit && metal > 0.5 && u.p2.x > 0.5 && u.p2.z > 0.5 ? 3 : surf.hit && metal < 0.5 ? 1 + metal : 1.04;
     outGeom.write(float4(n * tag, dist), id);
     outMat.write(float4(albedo, shiny ? rough : 1.0), id);
 }
@@ -1901,8 +1961,8 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
         if (waves) {
             float fade = saturate(1 - dist / 224);
             float3 tilt = normalize(nearGeom.xyz);  // of flowing water; level water gives straight up
-            bool flows = tilt.y < 0.999;
-            float amp = flows ? 0 : u.p8.y * saturate(1 - dist / 128), planeY = ray_.y * dist, crash = 0;
+            float steep = length(tilt.xz), flat_ = 1 - saturate(steep * 6);  // swells die out as the surface starts to run
+            float amp = u.p8.y * flat_ * saturate(1 - dist / 128), planeY = ray_.y * dist, crash = 0;
             float t = max((planeY + 1.4 * amp) / ray_.y, 0.0), end = (planeY - 0.8 * amp) / ray_.y;
             float2 origin = u.camOff.xz + u.p6.xy;
             float stepT = (end - t) / 12, above = 1.4 * amp;
@@ -1919,20 +1979,33 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
             float2 at_ = (ray_ * t).xz + origin;
             spotAt = at_;
             float2 wave = waveAt(field, u, (ray_ * t).xz);
-            height = flows ? 0 : wave.x * fade;
+            height = wave.x * fade * flat_;
             crash = wave.y;
             wn = waveNormal(field, u, (ray_ * t).xz, dist, max(u.p7.x, 0.4) * u.p8.y);
-            if (flows) {  // lean with the surface, and carry ripples downhill
+            if (steep > 0.01) {  // lean with the surface, and carry ripples downhill
                 wn = normalize(wn + float3(tilt.x, 0, tilt.z));
-                float2 run = normalize(tilt.xz) * u.p6.z * 4.5;
-                streak = (vnoise(at_, int2(1536, 1536), -run) - 0.5) * saturate(1 - dist / 64);
+                float detail = saturate(1 - dist / 64) * saturate(steep * 8);
+                float long_ = flowNoise(at_, int2(523, 1231), tilt.xz, u.p6.z, 1.6, 0) - 0.5;
+                float fine = flowNoise(at_, int2(1303, 2551), tilt.xz, u.p6.z, 2.4, 0) - 0.5;
+                streak = (long_ + fine * 0.7) * detail;
+                wn = normalize(wn + float3(long_, 0, fine) * 0.18 * detail);
+                foam = smoothstep(0.2, 0.7, steep) * smoothstep(0.05, 0.35, long_ + fine) * 0.55 * detail;
+            }
+            uint mask = uint(max(length(nearGeom.xyz) - 2, 0.0) * 50 + 0.5);
+            if (mask != 0 && dist < 96) {  // boiling where a fall comes down, thinning away from it
+                float2 in = fract(at_);
+                float near = max(max(mask & 1 ? 1 - in.x : 0, mask & 2 ? in.x : 0), max(mask & 4 ? 1 - in.y : 0, mask & 8 ? in.y : 0));
+                float boil = vnoise(at_, int2(1801, 1693), float2(u.p6.z * 3.1, u.p6.z * 2.3)) * 0.55
+                           + vnoise(at_.yx, int2(3203, 2999), float2(-u.p6.z * 4.3, u.p6.z * 3.7)) * 0.45;
+                foam = max(foam, smoothstep(0.75, 0.25, boil - near * near * 0.6 + 0.3) * near * 0.85);
+                wn = normalize(wn + float3(boil - 0.5, 0, 0.5 - boil) * near * 0.7);
             }
             // broken white water where swells collide, and flecks on tall crests
             // only close by: froth finer than a pixel is just static
             if (dist < 64 && crash > 0) {
                 float lace = vnoise(at_, int2(787, 733), float2(u.p6.z * 0.7, -u.p6.z * 0.5)) * 0.6
                            + vnoise(at_.yx, int2(1801, 1693), float2(-u.p6.z, u.p6.z * 0.8)) * 0.4;
-                foam = saturate(crash * smoothstep(0.45, 0.8, lace)) * 0.4 * (1 - dist / 64);
+                foam = max(foam, saturate(crash * smoothstep(0.45, 0.8, lace)) * 0.4 * (1 - dist / 64));
             }
             if (fluids.info.x > 0) {
                 float3 spot = u.camOff.xyz + ray_ * t;
@@ -2096,23 +2169,38 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
                 c += tint * spot * r.a * saturate(peak * 8) * min(u.p2.y, 1.0);
             }
         }
-        if (!lean && (fluids.info.y > 0 || fluids.info.x > 0) && nearGeom.y > 3.5 && isLava(nearGeom, nearMat) && ray_.y < -0.02) {
+        // falling water: the face the traced sample found, where this pixel's ray meets it
+        if (!lean && isWater && !waterPx && u.p8.y > 0 && u.p5.w < 0.5 && abs(nearGeom.y) < 1) {
+            float3 face = normalize(nearGeom.xyz);
+            float3 sample_ = normalize(unproject(u, (float2(bestAt) + 0.5) / half_, 0.5)) * nearGeom.w;
+            float t = dot(face, sample_) / min(dot(face, ray_), -0.02);
+            if (t > 0 && t < 96 && (dist < 0 || t < dist + 0.1)) {
+                float3 p = u.camOff.xyz + ray_ * t;
+                float2 at = float2(p.x + p.z + u.p6.x + u.p6.y, p.y + u.info.z);
+                float sheet = fallNoise(at, int2(1543, 271), u.p6.z, 4.0), spray = fallNoise(at, int2(3089, 787), u.p6.z, 6.5);
+                float white = smoothstep(0.5, 0.85, sheet * 0.65 + spray * 0.35) * (1 - t / 96);
+                float day = 0.35 * saturate(luma(u.skyLight.rgb + u.ambient.rgb) + 0.1) + 0.65 * saturate(dot(u.sunColor.rgb, float3(0.333))) * r.a;
+                c = mix(c * (0.92 + 0.16 * sheet), float3(0.85, 0.93, 1) * day, white * 0.7);
+            }
+        }
+        if (!lean && fluids.info.w >= 0 && isLava(nearGeom, nearMat)) {
             // lava may not be in the depth buffer: find this pixel's spot on its plane from the traced sample
-            float far = normalize(unproject(u, (float2(bestAt) + 0.5) / half_, 0.5)).y * nearGeom.w / ray_.y;
-            float3 p = u.camOff.xyz + ray_ * far;
-            float4 shape = far < 64 ? lavaShape(fluids, p, p.xz + u.p6.xy, u.p6.z, far) * saturate(2 - far / 32) : float4(0);
-            if (any(shape != 0)) {
-                // slide the texture down the slope, so the surface seems to rise and sink
-                float3 lift = ray_ * far + float3(shape.y, 0, shape.z) * 0.22 - ray_ * (shape.x / max(-ray_.y, 0.25));
-                float4 clip = u.viewProj * float4(lift, 1);
-                float2 size = float2(out.get_width(), out.get_height());
-                uint2 moved = uint2(clamp((clip.xy / clip.w * 0.5 + 0.5) * size, float2(0), size - 1));
-                uint2 mg = uint2(clamp(float2(moved) / size * half_, float2(0), half_ - 1));
-                if (isLava(geom.read(mg), mat.read(mg))) c = scene.read(moved).rgb;
-                // glowing by itself, it shows its shape by the crust: thick and dark where it faces away
-                float3 ln = normalize(float3(-shape.y, 1, -shape.z));
-                c *= clamp(0.35 + 0.65 * saturate(dot(ln, -ray_)) / max(-ray_.y, 0.2) + 0.5 * dot(ln.xz, float2(0.6, 0.35)), 0.3, 1.5);
-                c = shape.w < 0 ? mix(c, molten(0.12) + luma(c) * 0.12, saturate(-shape.w)) : mix(c, molten(0.55 + 0.45 * shape.w), saturate(shape.w) * 0.8);
+            float3 face = normalize(nearGeom.xyz);
+            float3 sample_ = normalize(unproject(u, (float2(bestAt) + 0.5) / half_, 0.5)) * nearGeom.w;
+            float t = dot(face, sample_) / min(dot(face, ray_), -0.02);
+            if (t > 0 && t < 96 && (dist < 0 || t < dist + 0.1 + 0.01 * t)) {
+                float3 p = u.camOff.xyz + ray_ * t;
+                bool top = face.y > 0.5;
+                float4 shape = top && t < 64 && (fluids.info.y > 0 || fluids.info.x > 0)
+                    ? lavaShape(fluids, p, p.xz + u.p6.xy, u.p6.z, t) * saturate(2 - t / 32) : float4(0);
+                float heat = lavaHeat(p, p.xz + u.p6.xy + shape.yz * 0.22, p.y + u.info.z, face, u.p6.z, t);
+                float3 melt = molten(heat);
+                if (any(shape != 0)) {  // shows its shape by the crust: thick and dark where it faces away
+                    float3 ln = normalize(float3(-shape.y, 1, -shape.z));
+                    melt *= clamp(0.35 + 0.65 * saturate(dot(ln, -ray_)) / max(-ray_.y, 0.2) + 0.5 * dot(ln.xz, float2(0.6, 0.35)), 0.3, 1.5);
+                    melt = shape.w < 0 ? mix(melt, molten(0.12), saturate(-shape.w)) : mix(melt, molten(0.55 + 0.45 * shape.w), saturate(shape.w) * 0.8);
+                }
+                c = mix(melt, c, smoothstep(64.0, 96.0, t));
             }
         }
         c = mix(exact ? vanilla : base, c, near);

@@ -22,6 +22,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import java.util.HashSet;
 import java.util.Set;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.material.FlowingFluid;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.AABB;
@@ -611,6 +612,8 @@ final class SceneMesher {
                             }
                             int flags = ((water ? 1 : 0) | dir.ordinal() << 1 | (look.leaves() ? 16 : 0) | (glass ? 32 : 0) | (ice ? 64 : 0) | (light > 0 ? 128 : 0)) << 24;
                             int cuts = lift != null && dir == Direction.UP ? Round.CUTS : 1;
+                            // water has no emission: that byte says which sides a fall comes down on
+                            int churn = water && dir == Direction.UP ? falls(job, states, x, y, z, next) << 16 : 0;
                             for (int cut = 0; cut < cuts * cuts; cut++) {
                                 if ((quads + 1) * Mesh.STRIDE > out.length) out = Arrays.copyOf(out, out.length * 2);
                                 int to = quads * Mesh.STRIDE;
@@ -622,7 +625,8 @@ final class SceneMesher {
                                     top = rounded(out, to, x, y, z, corners, lift, cut % cuts, cut / cuts);
                                 }
                                 out[to + 12] = color;
-                                int material = water ? sloped(props, dir == Direction.UP ? top : null) : props;
+                                int material = water || liquid && name.equals("lava")
+                                        ? sloped(props, dir == Direction.UP ? top : null) | churn : props;
                                 out[to + 13] = material | flags;
                                 quads++;
                             }
@@ -670,6 +674,17 @@ final class SceneMesher {
         Mesh mesh = Mesh.of(out, quads, lamps, 0);
         Native.timed("cpu.mesher.total", start);
         return new Built(mesh, isBare);
+    }
+
+    /** Bit per horizontal neighbour holding falling fluid: west, east, north, south. */
+    private static int falls(Job job, BlockState[] states, int x, int y, int z, BlockPos.MutableBlockPos at) {
+        int mask = 0;
+        for (int i = 0; i < 4; i++) {
+            int dx = i < 2 ? i * 2 - 1 : 0, dz = i < 2 ? 0 : i * 2 - 5;
+            FluidState f = stateAt(job, states, x + dx, y, z + dz, at).getFluidState();
+            if (f.hasProperty(FlowingFluid.FALLING) && f.getValue(FlowingFluid.FALLING)) mask |= 1 << i;
+        }
+        return mask;
     }
 
     /** The height of a fluid corner, as MetalRender draws it. x, z: the corner, 0..16. */
@@ -726,7 +741,7 @@ final class SceneMesher {
         return h;
     }
 
-    /** Water's roughness and F0 are constants, so their two bytes carry the surface's x and z slope: 127 is level. */
+    /** Water's and lava's roughness and F0 are constants, so their two bytes carry the surface's x and z slope: 127 is level. */
     static int sloped(int props, float[] c) {
         float x = c == null ? 0 : (c[1] + c[3] - c[0] - c[2]) / 2, z = c == null ? 0 : (c[2] + c[3] - c[0] - c[1]) / 2;
         // no steeper than 0.8, or the tagged normal in rt.metal stops reading as water

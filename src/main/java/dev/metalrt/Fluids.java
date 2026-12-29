@@ -236,7 +236,8 @@ final class Fluids {
         EVENTS_ALIVE.removeIf(v -> v.age(now) > v.life);
         BUFFER.clear();
         put(EVENTS_ALIVE.size(), lavaNear && Config.on("lavaBubbles") ? quality() == 0 ? 1 : 2 : 0,
-                lavaNear && Config.on("lavaHaze") && quality() > 0 ? 1 : 0, Config.pct("lavaDeform"));
+                lavaNear && Config.on("lavaHaze") && quality() > 0 ? 1 : 0,
+                Config.on("fluids") ? Config.pct("lavaDeform") : -1);  // below 0: vanilla's lava
         put(Config.on("waterRipples") ? 1 : 0, Config.get("splashStyle"), Config.get("waterSplash"), Config.get("lavaSplash"));
         for (Event v : EVENTS_ALIVE) {
             Impact i = v.impact;
