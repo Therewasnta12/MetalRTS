@@ -3,6 +3,13 @@
 Base: `origin/main` at `458ff3c`. Machine: M2, 16 GB. Window 1708x960, 8 chunks, VSync off, seed 8675309, `renderScale=1`
 unless stated. Heavy bench preset (`BenchGameTest.BASE`) except the "defaults" row.
 
+## Removed after a reported GPU regression (2026-12-29)
+
+A GPU delay of about 70 ms was reported after these changes. The cause was **not measured**. As a precaution the light
+grid, hidden-glass skip and face merging were removed, and every GPU path (`rt.metal`, `metalrt.mm`, `lib.rs`) is as it
+was before pull request 54. Their code is in commit `01481c7`. "Smaller scene uploads", "Load what you see first" and
+the settings tabs remain. The text below describes the state before this removal.
+
 ## Result
 
 Each idea that fits now has a toggle in the new **Optimization** settings tab. **All new toggles are off and none of

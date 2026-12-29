@@ -66,7 +66,6 @@ static id<MTLResidencySet> gSceneResident;  // the scene's structures: thousands
 static id<MTLBuffer> gCells;  // light remembered per block face, see Cell in rt.metal
 static const NSUInteger kCells = 512 * 512, kCellBytes = 40;
 static std::vector<float> gLights;  // this frame's light list, eight floats each
-static bool gLampGrid;
 static std::unordered_map<uint64_t, Blas> gSections;
 static NSArray<id<MTLAccelerationStructure>> *gUsed;  // everything the instance structure points at
 static bool gPending = false;
@@ -223,7 +222,7 @@ static NSString *setup(id<MTLDevice> device) {
     for (Frame &f : gFrames) {
         f.allocator = [device newCommandAllocator];
         f.cb = [device newCommandBuffer];
-        f.constants = [device newBufferWithLength:kGlassAt + 16 * (kGlassMax + 1) + 4 * kGlassMax options:MTLResourceStorageModeShared];
+        f.constants = [device newBufferWithLength:kGlassAt + 16 * (kGlassMax + 1) options:MTLResourceStorageModeShared];
         f.resident = [device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:&err];
         if (!f.allocator || !f.cb || !f.constants || !f.resident) return @"could not create Metal 4 objects";
         for (int i = 0; i < 6; i++) ((int *)((char *)f.constants.contents + 1024))[i * 4] = kConstants[i];
@@ -758,12 +757,10 @@ static void glassOnScreen(const float *u, float *out) {
     simd_float3 eye = simd_make_float3(u[48], u[49], u[50]);
     simd_float4 *rects = (simd_float4 *)out + 1;
     const simd_float4 all = simd_make_float4(0, 0, 1, 1);
-    float *near = (float *)(rects + kGlassMax);  // 0: always look
     uint32_t n = 0;
     for (const Box &b : gGlassBoxes) {
         simd_float3 lo = b.lo - eye - 0.05f, hi = b.hi - eye + 0.05f;
-        float distance = simd_length(simd_max(simd_max(lo, -hi), 0.0f));
-        if (distance > 64) continue;  // as far as reflectKernel looks
+        if (simd_length(simd_max(simd_max(lo, -hi), 0.0f)) > 64) continue;  // as far as reflectKernel looks
         simd_float2 from = simd_make_float2(INFINITY, INFINITY), to = -from;
         int behind = 0;
         for (int i = 0; i < 8; i++) {
@@ -779,14 +776,10 @@ static void glassOnScreen(const float *u, float *out) {
         if (behind == 8) continue;
         if (behind || n == kGlassMax) {  // reaches past the camera, or too many to list
             rects[0] = all;
-            near[0] = 0;
             n = 1;
             break;
         }
-        if (to.x > 0 && to.y > 0 && from.x < 1 && from.y < 1) {
-            near[n] = u[122] > 0 ? distance : 0;  // p13.z: skip hidden glass
-            rects[n++] = simd_make_float4(from, to);
-        }
+        if (to.x > 0 && to.y > 0 && from.x < 1 && from.y < 1) rects[n++] = simd_make_float4(from, to);
     }
     memcpy(out, &n, 4);
 }
@@ -816,21 +809,6 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(ready)(JNIEnv *, jclass) {
 }
 
 // src/main/rust: borrows the three buffers for this call only
-extern "C" size_t metalrt_merge_faces(jint *interleaved, size_t quads);
-
-extern "C" JNIEXPORT jint JNICALL JNI(mergeFaces)(JNIEnv *env, jclass, jintArray interleaved, jint quads) {
-    if (quads <= 0) return 0;
-    if (env->GetArrayLength(interleaved) < quads * 14LL) {
-        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "quad array too short");
-        return 0;
-    }
-    jint *in = (jint *) env->GetPrimitiveArrayCritical(interleaved, nullptr);
-    if (!in) return quads;
-    jint left = (jint) metalrt_merge_faces(in, quads);
-    env->ReleasePrimitiveArrayCritical(interleaved, in, 0);
-    return left;
-}
-
 extern "C" uint64_t metalrt_split_quads(const jint *interleaved, size_t quads, jint *positions, jint *data);
 
 extern "C" JNIEXPORT jlong JNICALL JNI(splitQuads)(JNIEnv *env, jclass, jintArray interleaved, jint quads,
@@ -854,7 +832,6 @@ extern "C" JNIEXPORT jlong JNICALL JNI(splitQuads)(JNIEnv *env, jclass, jintArra
     return (jlong) counts;
 }
 
-extern "C" void metalrt_lamp_grid(const float *lamps, size_t count, const float *origin, uint32_t *out);
 extern "C" float metalrt_select_lamps(const float *lamps, size_t count, const double *eye, const int32_t *origin,
         float *out, size_t room);
 
@@ -895,8 +872,7 @@ extern "C" JNIEXPORT void JNICALL JNI(setScene)(JNIEnv *env, jclass, jobject ver
     gPending = true;
 }
 
-extern "C" JNIEXPORT void JNICALL JNI(setLights)(JNIEnv *env, jclass, jobject lights, jint count, jboolean grid) {
-    gLampGrid = grid;
+extern "C" JNIEXPORT void JNICALL JNI(setLights)(JNIEnv *env, jclass, jobject lights, jint count) {
     float *v = (float *)env->GetDirectBufferAddress(lights);
     gLights.assign(v, v + (size_t)count * 8);
 }
@@ -1290,17 +1266,8 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         if (gEntityVerts.empty()) placeholder = true;
         u[103] = gGlass;  // p8.w
         if (gLights.empty()) gLights.assign(8, 0.0f);  // never zero length; the uniforms say how many count
-        // 256 lamps, then the grid as lampLight reads it, centred on the camera
-        id<MTLBuffer> lights = [gDevice newBufferWithLength:256 * 32 + 16 + 4096 * 32 options:MTLResourceStorageModeShared];
-        float *lamps = (float *)lights.contents, *head = lamps + 256 * 8;
-        size_t listed = MIN(gLights.size() / 8, (size_t)256);
-        memcpy(lamps, gLights.data(), listed * 32);
-        for (int i = 0; i < 3; i++) head[i] = floorf(u[48 + i] / 8) * 8 - 64;
-        head[3] = gLampGrid;
-        if (gLampGrid) {
-            Timed timed{"cpu.lampGrid"};
-            metalrt_lamp_grid(lamps, listed, head, (uint32_t *)(head + 4));
-        }
+        id<MTLBuffer> lights = [gDevice newBufferWithBytes:gLights.data() length:gLights.size() * 4
+                                                   options:MTLResourceStorageModeShared];
         if (gEntityPrev.empty()) gEntityPrev.assign(12, 0.0f);
         id<MTLBuffer> before = [gDevice newBufferWithBytes:gEntityPrev.data() length:gEntityPrev.size() * 4
                                                    options:MTLResourceStorageModeShared];
