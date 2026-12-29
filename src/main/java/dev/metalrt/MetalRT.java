@@ -49,7 +49,8 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
     private boolean failed, historyValid;
     private int relitFrames; // frames left with a short lighting memory
     private int frameIndex;
-    private long lastFrame;
+    private long lastFrame, lastPresent;
+    private final InterpGate gate = new InterpGate();
     private long waveX, waveZ, waveTime;
     private final Matrix4f cleanViewProj = new Matrix4f(), prevCleanViewProj = new Matrix4f();
     private float jitterX, jitterY;  // in clip space, applied to the level projection this frame
@@ -187,8 +188,9 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
             if (!isActive()) return;
             lines.addToGroup(group, "Metal 4 ray tracing, "
                     + "1/" + rayDivisor() + " ray resolution");
-            if (Config.on("frameGen")) lines.addToGroup(group, "Frame interpolation: "
-                    + String.format(java.util.Locale.ROOT, "%.1f ms", Native.interpMillis()));
+            if (Config.on("frameGen")) lines.addToGroup(group, "Frame interpolation: " + (gate.open
+                    ? String.format(java.util.Locale.ROOT, "%.1f ms", Native.interpMillis())
+                    : "waiting, the game is faster than half the refresh rate"));
             lines.addToGroup(group, mesher.sections + " sections, " + mesher.quads() + " quads, "
                     + Math.round(mesher.reach / 16) + " chunk reach (set to " + Config.get("distance") + ", render distance "
                     + net.minecraft.client.Minecraft.getInstance().options.getEffectiveRenderDistance() + ")");
@@ -319,6 +321,7 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         var self = instance;
         if (self == null) return;
         self.frames++;
+        self.paceInterpolation();
         boolean ready = self.rendered && interpolating();
         self.rendered = false;
         if (!ready || Config.get("debug") == 7) return;
@@ -333,7 +336,38 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
 
     /** MetalRender drops about half of the extra frames without VSync, so it keeps it on while they are made. */
     public static boolean interpolating() {
-        return instance != null && Config.on("frameGen") && instance.isActive() && Minecraft.getInstance().gui.screen() == null;
+        return instance != null && Config.on("frameGen") && instance.gate.open && instance.isActive()
+                && Minecraft.getInstance().gui.screen() == null;
+    }
+
+    /** Times real frames, to tell whether an in-between one has anywhere to go. */
+    private void paceInterpolation() {
+        long now = System.nanoTime(), before = lastPresent;
+        lastPresent = now;
+        Minecraft mc = Minecraft.getInstance();
+        if (before == 0 || !Config.on("frameGen") || !isActive() || mc.gui.screen() != null) return;
+        var monitor = mc.getWindow().findBestMonitor();
+        float hz = monitor == null ? 0 : monitor.currentMode().getRefreshRate();
+        if (hz <= 0) hz = 60;
+        // a frame cap near half the refresh rate is not the screen holding the game back
+        if (mc.getFramerateLimitTracker().getFramerateLimit() <= hz * 0.55f) gate.open = true;
+        else gate.step((now - before) / 1e6f, 1000 / hz);
+    }
+
+    /**
+     * Each real frame shown with an in-between one takes two refreshes, so interpolating caps the game at half the
+     * refresh rate. It opens only when the game is slower than that anyway, and closes once it is held at the cap.
+     */
+    static final class InterpGate {
+        boolean open;
+        private float average;  // real frame time, in refresh periods
+
+        void step(float frameMillis, float periodMillis) {
+            float periods = Math.min(frameMillis / periodMillis, 4);  // one hitch must not decide
+            average = average == 0 ? periods : average + (periods - average) * 0.05f;
+            if (average > 2.2f) open = true;
+            else if (average < 2.05f) open = false;
+        }
     }
 
     /** True when the in-between frame was just shown and the real one is ready to follow it. */
@@ -471,7 +505,7 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         String error = Native.render(context, color, depth, uniforms,
                 uniforms.position(), cine.buffer, rayDivisor(), 1024 << Config.get("shadowRes"),
                 Config.on("denoiser") ? Config.get("denoise") : 0, Config.on("reflDenoise"),
-                Config.on("bloom"), aaMode(), Config.on("frameGen") || Config.get("debug") == 7,
+                Config.on("bloom"), aaMode(), Config.on("frameGen") && gate.open || Config.get("debug") == 7,
                 new int[] {0, 2, 1}[Config.get("sunRes")]);
         this.context = context;
         colorHandle = color;

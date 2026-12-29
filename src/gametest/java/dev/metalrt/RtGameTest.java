@@ -7,8 +7,21 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContex
 
 /** Water, metal and shadow scene. Run with ./gradlew runClientGameTest. */
 public class RtGameTest implements FabricClientGameTest {
+    /** At 60 Hz: closed above 30 FPS, open well below it, closed again once held at the cap. */
+    private static void interpolationGate() {
+        var gate = new MetalRT.InterpGate();
+        float period = 1000f / 60;
+        for (int i = 0; i < 100; i++) gate.step(20, period);
+        if (gate.open) throw new AssertionError("interpolating a 50 FPS game would cap it at 30");
+        for (int i = 0; i < 100; i++) gate.step(45, period);
+        if (!gate.open) throw new AssertionError("22 FPS has room for in-between frames");
+        for (int i = 0; i < 200; i++) gate.step(2 * period, period);
+        if (gate.open) throw new AssertionError("held at half the refresh rate, the gate must close");
+    }
+
     @Override
     public void runTest(ClientGameTestContext context) {
+        interpolationGate();
         if (System.getenv("METALRT_PROFILE") != null || System.getenv("METALRT_CINE") != null) return;  // other tests own those runs
         if (System.getenv("METALRT_EXCLUSIVE") != null) {
             exclusive(context);
