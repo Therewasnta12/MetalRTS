@@ -521,22 +521,22 @@ static void need(bool wanted, id<MTLTexture> __strong &t, MTLPixelFormat f, NSUI
     else if (!t || t.width != w || t.height != h || t.pixelFormat != f) t = makeTexture(f, w, h);
 }
 
-// MetalFX as a denoiser only (same size in and out), for bounce light [0] and lamp light [1]
-static id<MTL4FXTemporalDenoisedScaler> gDenoiser[2];
-static id<MTLTexture> gDenoised[2], gMerged[2], gGuide[6];  // normal, depth, motion, diffuse, specular, roughness
+// MetalFX as a denoiser only (same size in and out), for bounce light; lamp light keeps our own filter
+static id<MTL4FXTemporalDenoisedScaler> gDenoiser;
+static id<MTLTexture> gDenoised, gMerged, gGuide[6];  // normal, depth, motion, diffuse, specular, roughness
 static id<MTLFence> gDenoiseFence;
 static bool gDenoiseReset;
 
 static void dropDenoiser() {
-    for (int i = 0; i < 2; i++) gDenoiser[i] = nil, gDenoised[i] = gMerged[i] = nil;
+    gDenoiser = nil, gDenoised = gMerged = nil;
     for (int i = 0; i < 6; i++) gGuide[i] = nil;
 }
 
 static bool makeDenoiser(NSUInteger w, NSUInteger h) {
     static id<MTL4Compiler> compiler;
     static NSUInteger tried[2];  // a refused size is not asked for again every frame
-    if (gDenoiser[1] && gGuide[0].width == w && gGuide[0].height == h) return true;
-    if (tried[0] == w && tried[1] == h && !gDenoiser[1]) return false;
+    if (gDenoiser && gGuide[0].width == w && gGuide[0].height == h) return true;
+    if (tried[0] == w && tried[1] == h && !gDenoiser) return false;
     tried[0] = w, tried[1] = h;
     dropDenoiser();
     if (![MTLFXTemporalDenoisedScalerDescriptor supportsMetal4FX:gDevice]) return false;
@@ -554,23 +554,18 @@ static bool makeDenoiser(NSUInteger w, NSUInteger h) {
     d.inputWidth = d.outputWidth = w;
     d.inputHeight = d.outputHeight = h;
     d.requiresSynchronousInitialization = YES;
-    id<MTL4FXTemporalDenoisedScaler> made[2];
-    for (int i = 0; i < 2; i++) {
-        made[i] = compiler ? [d newTemporalDenoisedScalerWithDevice:gDevice compiler:compiler] : nil;
-        if (!made[i]) {
-            NSLog(@"MetalRT: no MetalFX denoiser at %lux%lu, keeping our own", (unsigned long)w, (unsigned long)h);
-            return false;
-        }
+    id<MTL4FXTemporalDenoisedScaler> made = compiler ? [d newTemporalDenoisedScalerWithDevice:gDevice compiler:compiler] : nil;
+    if (!made) {
+        NSLog(@"MetalRT: no MetalFX denoiser at %lux%lu, keeping our own", (unsigned long)w, (unsigned long)h);
+        return false;
     }
     for (int i = 0; i < 6; i++) gGuide[i] = makeTexture(guide[i], w, h);
-    for (int i = 0; i < 2; i++) {
-        MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:w height:h mipmapped:NO];
-        t.storageMode = MTLStorageModePrivate;
-        t.usage = MTLTextureUsageShaderRead | made[i].outputTextureUsage;
-        gDenoised[i] = [gDevice newTextureWithDescriptor:t];
-        gMerged[i] = makeTexture(MTLPixelFormatRGBA16Float, w, h);
-        gDenoiser[i] = made[i];
-    }
+    MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:w height:h mipmapped:NO];
+    t.storageMode = MTLStorageModePrivate;
+    t.usage = MTLTextureUsageShaderRead | made.outputTextureUsage;
+    gDenoised = [gDevice newTextureWithDescriptor:t];
+    gMerged = makeTexture(MTLPixelFormatRGBA16Float, w, h);
+    gDenoiser = made;
     if (!gDenoiseFence) gDenoiseFence = [gDevice newFence];
     gDenoiseReset = true;
     return true;
@@ -640,7 +635,7 @@ static void stamp(id<MTL4ComputeCommandEncoder> enc, Frame &f, const std::string
 }
 
 // Call once the frame that wrote the stamps has finished: nothing here waits for the GPU.
-static void collect(Frame &f) {
+static void collect(Frame &f, bool whole = true) {
     if (f.passes.size() < 2) return;
     NSData *data = [f.stamps resolveCounterRange:NSMakeRange(0, f.passes.size())];
     if (data) {
@@ -650,7 +645,7 @@ static void collect(Frame &f) {
         for (size_t i = 1; i < f.passes.size(); i++) frame[f.passes[i]] += (t[i].timestamp - t[i - 1].timestamp) * ms;
         for (auto &p : frame) sample(p.first, p.second);
         std::string prefix = f.passes[0].substr(0, f.passes[0].size() - strlen("start"));
-        sample(prefix + "total.stamped", (t[f.passes.size() - 1].timestamp - t[0].timestamp) * ms);
+        if (whole) sample(prefix + "total.stamped", (t[f.passes.size() - 1].timestamp - t[0].timestamp) * ms);
     }
     f.passes.clear();
 }
@@ -920,7 +915,7 @@ static bool submitExtra(id<MTL4CommandQueue> queue, NSArray<id<MTLTexture>> *tex
                         std::atomic<float> *timing = nullptr, const float *cine = nullptr) {
     Frame &f = gExtra[gExtraIdx = (gExtraIdx + 1) % 12];
     if (f.done && ![gFrameDone waitUntilSignaledValue:f.done timeoutMS:4000]) return false;
-    if (gProfile) collect(f);
+    if (gProfile) collect(f, false);
     [f.allocator reset];
     f.keep = textures;
     [f.resident removeAllAllocations];
@@ -1417,7 +1412,7 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         if (!mfx) dropDenoiser();
         if (mfx) {
             for (int i = 0; i < 6; i++) [keep addObject:gGuide[i]];
-            for (int i = 0; i < 2; i++) [keep addObject:gDenoised[i]], [keep addObject:gMerged[i]];
+            [keep addObject:gDenoised], [keep addObject:gMerged];
         }
         id<MTLBuffer> record = recordFor(color.device, color.width, color.height);
         [keep addObject:record];
@@ -1427,7 +1422,7 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         [f.resident addAllocation:gQuads];
         [f.resident commit];
         f.keep = @[ keep, gUsed, gAccel, gQuads, gSceneResident, upscale ? gScaler : (id)NSNull.null,
-                    mfx ? gDenoiser[0] : (id)NSNull.null, mfx ? gDenoiser[1] : (id)NSNull.null ];
+                    mfx ? gDenoiser : (id)NSNull.null ];
 
         [f.cb beginCommandBufferWithAllocator:f.allocator];
         [f.cb useResidencySet:f.resident];
@@ -1463,26 +1458,24 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
             [enc endEncoding];
             matrix_float4x4 project;
             memcpy(&project, u + 160, sizeof(project));  // cleanViewProj
-            for (int i = 0; i < 2; i++) {
-                id<MTL4FXTemporalDenoisedScaler> s = gDenoiser[i];
-                s.colorTexture = i ? gRefl[2] : gLight[2];
-                s.normalTexture = gGuide[0];
-                s.depthTexture = gGuide[1];
-                s.motionTexture = gGuide[2];
-                s.diffuseAlbedoTexture = gGuide[3];
-                s.specularAlbedoTexture = gGuide[4];
-                s.roughnessTexture = gGuide[5];
-                s.outputTexture = gDenoised[i];
-                s.depthReversed = YES;
-                s.jitterOffsetX = s.jitterOffsetY = 0;
-                s.motionVectorScaleX = gGuide[2].width;
-                s.motionVectorScaleY = gGuide[2].height;
-                s.worldToViewMatrix = matrix_identity_float4x4;  // the world here is already camera-centred
-                s.viewToClipMatrix = project;
-                s.shouldResetHistory = gDenoiseReset || fresh || u[55] > 0.5f;
-                s.fence = gDenoiseFence;
-                [s encodeToCommandBuffer:f.cb];
-            }
+            id<MTL4FXTemporalDenoisedScaler> s = gDenoiser;
+            s.colorTexture = gLight[2];
+            s.normalTexture = gGuide[0];
+            s.depthTexture = gGuide[1];
+            s.motionTexture = gGuide[2];
+            s.diffuseAlbedoTexture = gGuide[3];
+            s.specularAlbedoTexture = gGuide[4];
+            s.roughnessTexture = gGuide[5];
+            s.outputTexture = gDenoised;
+            s.depthReversed = YES;
+            s.jitterOffsetX = s.jitterOffsetY = 0;
+            s.motionVectorScaleX = gGuide[2].width;
+            s.motionVectorScaleY = gGuide[2].height;
+            s.worldToViewMatrix = matrix_identity_float4x4;  // the world here is already camera-centred
+            s.viewToClipMatrix = project;
+            s.shouldResetHistory = gDenoiseReset || fresh || u[55] > 0.5f;
+            s.fence = gDenoiseFence;
+            [s encodeToCommandBuffer:f.cb];
             gDenoiseReset = false;
             enc = [f.cb computeCommandEncoder];
             [enc waitForFence:gDenoiseFence beforeEncoderStages:MTLStageDispatch | MTLStageBlit];
@@ -1493,18 +1486,15 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
 
         // ping-pong through the raw and old slots so the history in `cur` stays unblurred
         id<MTLTexture> l = gLight[cur], r = gRefl[cur];
-        // MetalFX replaces the colour; only sun and occlusion (alpha) are kept from these, so two passes will do
-        for (int i = 0; i < (mfx ? MIN(denoise, 2) : denoise); i++) {
+        for (int i = 0; i < denoise; i++) {
             id<MTLTexture> ol = (i & 1) ? gLight[old] : gLight[2], orf = (i & 1) ? gRefl[old] : gRefl[2];
             run(enc, f, @"denoiseKernel", gMat, @[ l, r, gGeom[cur], ol, orf, gCount[cur] ], 1 << i);
             l = ol;
             r = orf;
         }
         if (mfx) {
-            run(enc, f, @"mergeKernel", gMerged[0], @[ gDenoised[0], l, gMerged[0] ]);
-            run(enc, f, @"mergeKernel", gMerged[1], @[ gDenoised[1], r, gMerged[1] ]);
-            l = gMerged[0];
-            r = gMerged[1];
+            run(enc, f, @"mergeKernel", gMerged, @[ gDenoised, l, gMerged ]);
+            l = gMerged;
         }
         if (mirrors) {
             glassOnScreen(u, (float *)((char *)f.constants.contents + kGlassAt));

@@ -95,7 +95,7 @@ final class Config {
         toggle("autoQuality", "Automatic quality", false, "Lowers clouds, fog, rays and bounces to hold the frame rate. Never turns anything on.");
         slider("targetFps", "Frame rate to hold", 30, 120, 60, " fps", "Used by Automatic quality.");
         toggle("mfxDenoise", "MetalFX denoiser", false,
-                "Experimental: Apple's denoiser cleans bounce and lamp light. Uses more GPU.");
+                "Experimental: Apple's denoiser cleans bounce light. Uses more GPU.");
         toggle("restLight", "Rest settled light", false, "Experimental. Traces settled light less often until a nearby block, lamp or the sky changes. New light may show later.");
         toggle("gentleUploads", "Smaller scene uploads", false,
                 "Sends half as much new terrain to the graphics card at once: smaller stutters while flying, but new land appears later.");
