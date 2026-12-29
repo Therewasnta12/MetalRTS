@@ -41,7 +41,7 @@ echo "========================================"
 
 if [ $RESULT -eq 0 ]; then
     echo "[MetalRT] BUILD SUCCESSFUL!"
-    echo "[MetalRT] The pixels are back."
+    echo "[MetalRT] Usagi isnt coming to eat ur fridge anymore :>."
     echo "[MetalRT] Your Mac lives."
 else
     echo "[MetalRT] BUILD FAILED!"
