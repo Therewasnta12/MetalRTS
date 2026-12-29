@@ -49,7 +49,7 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
     private boolean failed, historyValid;
     private int relitFrames; // frames left with a short lighting memory
     private int frameIndex;
-    private long lastFrame, lastPresent;
+    private long lastFrame, lastPresent, lastCpu;
     private final InterpGate gate = new InterpGate();
     private long waveX, waveZ, waveTime;
     private final Matrix4f cleanViewProj = new Matrix4f(), prevCleanViewProj = new Matrix4f();
@@ -516,13 +516,20 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         Minecraft mc = Minecraft.getInstance();
         RenderTarget target = mc.gameRenderer.mainRenderTarget();
         // Submit the world so our queue can read it.
+        long submit = System.nanoTime();
         long context = SiliconRTSKit.submit(target.getColorTexture(), target.getDepthTexture());
+        Native.timed("cpu.submitWorld", submit);
         long color = SiliconRTSKit.colorTexture(target), depth = SiliconRTSKit.depthTexture(target);
 
         long start = System.nanoTime();
         mesher.drawn = true;
         if (lastFrame != 0) Native.timed("frame.interval", lastFrame);
         lastFrame = start;
+        if (Native.PROFILE) {  // time this thread ran, not waited, since the last frame
+            long cpu = ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime();
+            if (lastCpu != 0) Native.sample("cpu.thread.frame", (cpu - lastCpu) / 1e6);
+            lastCpu = cpu;
+        }
         cine.fill(false);
         fillUniforms(ctx, mc.level);
         Native.timed("cpu.uniforms", start);
@@ -530,11 +537,14 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         entities.collect(ctx.partialTick(), mesher.originX, mesher.originY, mesher.originZ);
         Native.timed("cpu.entities", start);
         Fluids.send(mesher.originX, mesher.originY, mesher.originZ);
+        if (Native.PROFILE) for (long until = System.nanoTime() + Native.delayMs * 1_000_000L; System.nanoTime() < until; ) Thread.onSpinWait();
+        start = System.nanoTime();
         String error = Native.render(context, color, depth, uniforms,
                 uniforms.position(), cine.buffer, rayDivisor(), 1024 << Config.get("shadowRes"),
                 Config.on("denoiser") ? Config.get("denoise") : 0, Config.on("reflDenoise"),
                 Config.on("bloom"), aaMode(), Config.on("frameGen") && gate.open || Config.get("debug") == 7,
                 new int[] {0, 2, 1}[Config.get("sunRes")]);
+        Native.timed("cpu.native.render", start);
         this.context = context;
         colorHandle = color;
         rendered = true;
