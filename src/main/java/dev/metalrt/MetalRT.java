@@ -199,7 +199,9 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         var key = KeyMappingHelper.registerKeyMapping(
                 new KeyMapping("key.metalrt.emergency", InputConstants.KEY_F8, KeyMapping.Category.MISC));
         var menuKey = KeyMappingHelper.registerKeyMapping(
-                new KeyMapping("key.metalrt.settings", InputConstants.KEY_O, KeyMapping.Category.MISC));
+                new KeyMapping("key.metalrt.settings", InputConstants.KEY_I, KeyMapping.Category.MISC));
+        var toggleKey = KeyMappingHelper.registerKeyMapping(
+                new KeyMapping("key.metalrt.toggle", InputConstants.KEY_Y, KeyMapping.Category.MISC));
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             // the game tests drive the screens themselves
             if (mc.level == null) askedMode = false;
@@ -210,6 +212,12 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
             }
             while (menuKey.consumeClick()) {
                 if (mc.gui.screen() == null) mc.gui.setScreen(new SettingsScreen(null));
+            }
+            while (toggleKey.consumeClick()) {
+                Config.set("enabled", Config.chosen("enabled") == 0 ? 1 : 0);
+                Config.save();
+                if (mc.player != null) mc.player.sendOverlayMessage(
+                        Component.literal("Ray tracing " + (Config.on("enabled") ? "on" : "off")));
             }
             while (key.consumeClick()) {
                 toggleEmergency();

@@ -74,14 +74,14 @@ tasks.register('compileNative', Exec) {
             '-o', nativeDir.get().file('jar/libmetalrt.dylib').asFile.path
 }
 
-// The Liquid Glass settings menu is its own library, so ray tracing still loads if it cannot.
+// The Liquid Glass settings menu is its own app, so it gets current controls and cannot take the game down.
 tasks.register('compileUi', Exec) {
     inputs.file 'src/main/native/settings.swift'
-    outputs.file nativeDir.map { it.file('ui/libmetalrtui.dylib') }
+    outputs.file nativeDir.map { it.file('ui/metalrt-ui') }
     doFirst { nativeDir.get().dir('ui').asFile.mkdirs() }
-    commandLine 'xcrun', '--sdk', 'macosx', 'swiftc', '-emit-library', '-parse-as-library', '-O', '-swift-version', '5',
-            '-target', 'arm64-apple-macosx26.0', '-module-name', 'MetalRTUI', 'src/main/native/settings.swift',
-            '-o', nativeDir.get().file('ui/libmetalrtui.dylib').asFile.path
+    commandLine 'xcrun', '--sdk', 'macosx', 'swiftc', '-parse-as-library', '-O', '-swift-version', '5',
+            '-target', 'arm64-apple-macosx26.0', 'src/main/native/settings.swift',
+            '-o', nativeDir.get().file('ui/metalrt-ui').asFile.path
 }
 
 processResources {

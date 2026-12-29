@@ -1,4 +1,5 @@
 {
   "key.metalrt.emergency": "MetalRT Emergency Mode",
-  "key.metalrt.settings": "MetalRT Settings"
+  "key.metalrt.settings": "MetalRT Settings",
+  "key.metalrt.toggle": "Toggle ray tracing"
 }
