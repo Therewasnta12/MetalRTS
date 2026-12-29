@@ -389,7 +389,21 @@ static void buildScene(id<MTLCommandBuffer> cb) {
     id<MTLBuffer> data = [gDevice newBufferWithBytes:gPendingQuads.data() length:gPendingQuads.size() * 4 options:MTLResourceStorageModeShared];
     if (!accel || !topScratch || !scratch || !data) return;
 
-    if (gProfile) sample("count.blasBuilt", targets.count), sample("count.sections", used.count);
+    if (gProfile) {
+        double blasBytes = 0, built = 0, quads[3] = {0, 0, 0};
+        for (id<MTLAccelerationStructure> a in used) blasBytes += a.allocatedSize;
+        for (id<MTLAccelerationStructure> a in targets) built += a.allocatedSize;
+        for (size_t i = 0; i < count; i++) {
+            const int32_t *s = &gPendingSections[i * kSection];
+            quads[0] += s[8], quads[1] += s[9], quads[2] += s[4] - s[8] - s[9];
+        }
+        sample("count.blasBuilt", targets.count), sample("count.instances", used.count);
+        sample("count.sections", next.size());
+        sample("count.tris.solid", quads[0] * 2), sample("count.tris.glass", quads[1] * 2), sample("count.tris.water", quads[2] * 2);
+        sample("mem.blas.MB", blasBytes / 1048576), sample("mem.tlas.MB", accel.allocatedSize / 1048576.0);
+        sample("mem.scratch.MB", (scratch.length + topScratch.length) / 1048576.0);
+        sample("mem.quads.MB", data.length / 1048576.0), sample("alloc.blas.MB", built / 1048576);
+    }
     if (targets.count) {
         id<MTLAccelerationStructureCommandEncoder> enc = [cb accelerationStructureCommandEncoder];
         for (NSUInteger i = 0; i < targets.count; i++)
@@ -1265,6 +1279,9 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         id<MTLAccelerationStructure> entities = buildEntities(build);
         if (gEntityVerts.empty()) placeholder = true;
         u[103] = gGlass;  // p8.w
+        simd_float3 lo = simd_make_float3(1e9f, 1e9f, 1e9f), hi = -lo;
+        for (const Box &b : gGlassBoxes) lo = simd_min(lo, b.lo), hi = simd_max(hi, b.hi);
+        for (int i = 0; i < 3; i++) u[220 + i] = lo[i] - 0.01f, u[224 + i] = hi[i] + 0.01f;  // glassLo, glassHi: panes are flat
         if (gLights.empty()) gLights.assign(8, 0.0f);  // never zero length; the uniforms say how many count
         id<MTLBuffer> lights = [gDevice newBufferWithBytes:gLights.data() length:gLights.size() * 4
                                                    options:MTLResourceStorageModeShared];
