@@ -613,7 +613,7 @@ final class SceneMesher {
                             int flags = ((water ? 1 : 0) | dir.ordinal() << 1 | (look.leaves() ? 16 : 0) | (glass ? 32 : 0) | (ice ? 64 : 0) | (light > 0 ? 128 : 0)) << 24;
                             int cuts = lift != null && dir == Direction.UP ? Round.CUTS : 1;
                             // water has no emission: that byte says which sides a fall comes down on
-                            int churn = water && dir == Direction.UP ? falls(job, states, x, y, z, next) << 16 : 0;
+                            int churn = water && dir == Direction.UP ? falls(job, states, fluid.getType(), x, y, z, next) << 16 : 0;
                             for (int cut = 0; cut < cuts * cuts; cut++) {
                                 if ((quads + 1) * Mesh.STRIDE > out.length) out = Arrays.copyOf(out, out.length * 2);
                                 int to = quads * Mesh.STRIDE;
@@ -676,13 +676,16 @@ final class SceneMesher {
         return new Built(mesh, isBare);
     }
 
-    /** Bit per horizontal neighbour holding falling fluid: west, east, north, south. */
-    private static int falls(Job job, BlockState[] states, int x, int y, int z, BlockPos.MutableBlockPos at) {
+    /** Bit per side a fall comes down on, at this height or into this block from above: west, east, north, south. */
+    private static int falls(Job job, BlockState[] states, Fluid type, int x, int y, int z, BlockPos.MutableBlockPos at) {
         int mask = 0;
         for (int i = 0; i < 4; i++) {
-            int dx = i < 2 ? i * 2 - 1 : 0, dz = i < 2 ? 0 : i * 2 - 5;
-            FluidState f = stateAt(job, states, x + dx, y, z + dz, at).getFluidState();
-            if (f.hasProperty(FlowingFluid.FALLING) && f.getValue(FlowingFluid.FALLING)) mask |= 1 << i;
+            int nx = x + (i < 2 ? i * 2 - 1 : 0), nz = z + (i < 2 ? 0 : i * 2 - 5);
+            for (int ny = y; ny <= y + 1; ny++) {
+                at.set((SectionPos.x(job.here()) << 4) + nx, (SectionPos.y(job.here()) << 4) + ny, (SectionPos.z(job.here()) << 4) + nz);
+                FluidState f = stateAt(job, states, nx, ny, nz, at).getFluidState();
+                if (f.getType().isSame(type) && f.hasProperty(FlowingFluid.FALLING) && f.getValue(FlowingFluid.FALLING)) mask |= 1 << i;
+            }
         }
         return mask;
     }

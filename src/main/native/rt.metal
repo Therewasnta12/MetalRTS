@@ -561,23 +561,14 @@ static float waveHeight(float2 p, float t, float dist, int layers, thread float&
     return h + 0.3 * crash;
 }
 
-// Noise carried downhill. tilt is the surface normal's x and z; cells are (along the flow, across it) per 512
-// blocks; still is the drift where the surface is level. Four fixed directions are blended by the slope: scrolling
-// along the slope itself would jump by time x the change between two quads.
-static float flowNoise(float2 p, int2 cells, float2 tilt, float t, float speed, float2 still) {
-    float level = 1 - saturate(length(tilt) * 4);  // gently: one fluid level is a slope of 0.11
-    float sum = 0, square = 0;
-    for (int k = 0; k < 4; k++) {
-        float2 dir = float2(k < 2 ? k * 2 - 1 : 0, k < 2 ? 0 : k * 2 - 5);
-        float w = dot(tilt, dir);
-        if (w <= 0) continue;
-        int2 c = k < 2 ? cells : cells.yx;
-        sum += w * (vnoise(p, c, -dir * speed * t * float2(c) / 512) - 0.5);
-        square += w * w;
-    }
-    float flowing = square > 0 ? sum / sqrt(square) : 0;
-    float resting = level > 0 ? vnoise(p, cells, still * t * float2(cells) / 512) - 0.5 : 0;
-    return 0.5 + mix(flowing, resting, level);
+// Noise carried downhill, driven by the surface's height: neighbouring quads share their corners, so it has no seams
+// on slopes or round corners, where anything built on a quad's own slope would break at every edge. cells are
+// (down the flow, across it) per 512 blocks; a flowing fluid drops about a block in six to nine.
+static float downhill(float2 p, float height, int2 cells, float t, float speed) {
+    float along = height * 6 + t * speed;
+    p += (vnoise(p, int2(419, 431), 0) - 0.5) * float2(1.3, -0.9);  // no lattice
+    float two = vnoise(float2(along, p.x + p.y), cells, 0) + vnoise(float2(along + 37, p.x - p.y), cells, 0);
+    return saturate((two - 1) * 0.7 + 0.5);
 }
 
 // Streaks falling down an upright face. at: along the face and world height; speed in blocks a second.
@@ -597,15 +588,19 @@ static float lavaHeat(float3 p, float2 world, float height, float3 n, float t, f
         patch = fallNoise(at, int2(269, 113), t, 0.4);
     } else {
         float2 at = world + warp * 1.6;
-        patch = flowNoise(at, int2(131, 139), n.xz, t, 0.2, float2(-0.015, 0.022));
+        float running = saturate(length(n.xz) * 12);  // any real slope counts in full, or each quad would differ
+        patch = mix(vnoise(at, int2(131, 139), float2(-0.015, 0.022) * t * float2(131, 139) / 512),
+                    downhill(at, height, int2(113, 149), t, 0.25), running);
         // bent once more by the patches, so the cracks do not follow the noise's square lattice
-        seam = flowNoise(at + float2(patch - 0.5, 0.5 - patch) * 2.2, int2(373, 359), n.xz, t, 0.3, float2(0.03, 0.017));
+        float2 bent = at + float2(patch - 0.5, 0.5 - patch) * 2.2;
+        seam = mix(vnoise(bent, int2(373, 359), float2(0.03, 0.017) * t * float2(373, 359) / 512),
+                   downhill(bent, height, int2(307, 353), t, 0.35), running);
     }
     float crack = pow(saturate(1 - abs(seam * 2 - 1) * 1.6), 3.0);
     crack = mix(0.22, crack, saturate(1.5 - dist / 48));  // far lines would only shimmer
     float melt = smoothstep(0.62, 0.85, patch);  // open pools
     float breath = 0.9 + 0.1 * sin(t * 0.8 + patch * 19);
-    return saturate((0.16 + crack * (0.35 + 0.7 * patch) + melt * 0.45 + (upright ? 0.2 : length(n.xz) * 0.35)) * breath);
+    return saturate((0.16 + crack * (0.35 + 0.7 * patch) + melt * 0.45 + (upright ? 0.2 : saturate(length(n.xz) * 12) * 0.08)) * breath);
 }
 
 // One thing that hit a fluid. Everything it causes is a function of its age, so nothing is simulated or stored.
@@ -1173,7 +1168,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
     outLight.write(rest ? float4(0, 0, 0, -1) : float4(finite(gi), ao), id);
     outRefl.write(float4(finite(lamp), sun), id);
     // the normal's length tags the material: 2 water, 3 metal, 4 glowing, below 1.5 plain with F0 = length - 1
-    float tag = water ? 2 + 0.02 * surf.churn : surf.hit && surf.emit > 0 ? 4 : surf.hit && metal > 0.5 && u.p2.x > 0.5 && u.p2.z > 0.5 ? 3 : surf.hit && metal < 0.5 ? 1 + metal : 1.04;
+    float tag = water ? 2 + 0.002 * surf.churn : surf.hit && surf.emit > 0 ? 4 : surf.hit && metal > 0.5 && u.p2.x > 0.5 && u.p2.z > 0.5 ? 3 : surf.hit && metal < 0.5 ? 1 + metal : 1.04;
     outGeom.write(float4(n * tag, dist), id);
     outMat.write(float4(albedo, shiny ? rough : 1.0), id);
 }
@@ -1984,14 +1979,15 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
             wn = waveNormal(field, u, (ray_ * t).xz, dist, max(u.p7.x, 0.4) * u.p8.y);
             if (steep > 0.01) {  // lean with the surface, and carry ripples downhill
                 wn = normalize(wn + float3(tilt.x, 0, tilt.z));
-                float detail = saturate(1 - dist / 64) * saturate(steep * 8);
-                float long_ = flowNoise(at_, int2(523, 1231), tilt.xz, u.p6.z, 1.6, 0) - 0.5;
-                float fine = flowNoise(at_, int2(1303, 2551), tilt.xz, u.p6.z, 2.4, 0) - 0.5;
+                float detail = saturate(1 - dist / 64) * saturate(steep * 12);
+                float level = u.camOff.y + planeY + u.info.z;  // this water's height in the world
+                float long_ = downhill(at_, level, int2(1231, 373), u.p6.z, 1.8) - 0.5;
+                float fine = downhill(at_, level, int2(2551, 911), u.p6.z, 2.9) - 0.5;
                 streak = (long_ + fine * 0.7) * detail;
                 wn = normalize(wn + float3(long_, 0, fine) * 0.18 * detail);
                 foam = smoothstep(0.2, 0.7, steep) * smoothstep(0.05, 0.35, long_ + fine) * 0.55 * detail;
             }
-            uint mask = uint(max(length(nearGeom.xyz) - 2, 0.0) * 50 + 0.5);
+            uint mask = uint(max(length(nearGeom.xyz) - 2, 0.0) * 500 + 0.5);
             if (mask != 0 && dist < 96) {  // boiling where a fall comes down, thinning away from it
                 float2 in = fract(at_);
                 float near = max(max(mask & 1 ? 1 - in.x : 0, mask & 2 ? in.x : 0), max(mask & 4 ? 1 - in.y : 0, mask & 8 ? in.y : 0));
