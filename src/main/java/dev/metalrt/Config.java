@@ -127,6 +127,7 @@ final class Config {
                 "Low", "Medium", "High");
         toggle("softShadows", "Soft shadows", true, "Edges blur with distance, as from the real sun. Off is sharp and faster.");
         slider("sunSize", "Shadow softness", 0, 1000, 100, "%", "100% is the real sun's apparent size. 0 is razor sharp.");
+        toggle("leafGaps", "Light through leaves", true, "Sun and lamp light pass the gaps in leaf textures. Off is faster in forests.");
         choice("shadowRes", "Shadow map size", 1, "Only used by the shadow map mode.", "1024", "2048", "4096");
 
         section = "Reflections and PBR";
@@ -142,6 +143,7 @@ final class Config {
 
         section = "Colored lights";
         toggle("lamps", "Colored dynamic lights", true, "Every light source, held ones too, lights and shadows in its own colour.");
+        toggle("lightFalloff", "Realistic light falloff", true, "Lamps and torches are brighter up close and fade sooner.");
         slider("lampLimit", "Light source limit", 16, 256, 64, "", "The ones nearest you. Lower is slightly faster.");
         slider("lampShadows", "Light samples per pixel", 1, 4, 2, "", "Shadow rays towards light sources. Less noise, slower.");
 

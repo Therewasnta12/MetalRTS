@@ -34,7 +34,7 @@ struct Uniforms {
     float4 blockLight;  // the same for full block light
     float4 ambient;
     float4 p12;         // share of frames settled light rests, glass reflections, water absorption, reflections are averaged over frames
-    float4 p13;         // x 1 = MetalFX denoises bounce and lamp light, y 1 = exclusive lighting
+    float4 p13;         // x 1 = MetalFX denoises bounce and lamp light, y 1 = exclusive lighting, z 1 = realistic lamp falloff, w 1 = the dimension has sky light
     float4 glassLo, glassHi;  // box around all the glass in the scene, mesh space
 };
 
@@ -150,6 +150,7 @@ struct Cell {
 struct Scene {
     instance_acceleration_structure accel;
     const device Quad* quads;
+    constant uint* holes;  // 16 x 16 leaf hole masks, a bit per texel; null: this pass sees leaves solid
 };
 
 struct Hit {
@@ -169,6 +170,23 @@ constant float3 FACE_N[6] = {float3(0, -1, 0), float3(0, 1, 0), float3(0, 0, -1)
 // Quads are sorted into structures by kind, so a ray skips water or glass without ever touching it.
 constant uint SOLID = 1, GLASS = 2, WATER = 4;
 
+// the hole mask of a leaf cube's face, kept where others have roughness; 0: none
+static uint holeMask(uint props) {
+    uint flags = props >> 24, mask = props & 255;
+    return (flags & 16) && ((flags >> 1) & 7) < 6 && mask <= 16 ? mask : 0;
+}
+
+// whether p on a leaf face lies in a gap of its texture, mapped as vanilla maps a full cube
+static bool inHole(Scene s, uint props, float3 p) {
+    uint mask = holeMask(props), face = (props >> 25) & 7;
+    if (!s.holes || !mask) return false;
+    float3 f = fract(p), g = 1 - f;
+    float2 uv = face == 0 ? float2(f.x, g.z) : face == 1 ? f.xz : face == 2 ? float2(g.x, g.y)
+              : face == 3 ? float2(f.x, g.y) : face == 4 ? float2(f.z, g.y) : float2(g.z, g.y);
+    uint2 t = min(uint2(uv * 16), 15u);
+    return s.holes[(mask - 1) * 8 + t.y / 2] >> (t.y % 2 * 16 + t.x) & 1;
+}
+
 static bool lavaColor(float3 albedo) { return all(abs(albedo - float3(1, 0.345, 0.031)) < 0.02); }  // from Materials
 
 static Hit trace(Scene s, float3 o, float3 d, float maxT, uint mask) {
@@ -177,13 +195,22 @@ static Hit trace(Scene s, float3 o, float3 d, float maxT, uint mask) {
     intersector<triangle_data, instancing> it;
     it.assume_geometry_type(geometry_type::triangle);
     it.force_opacity(forced_opacity::opaque);
-    auto r = it.intersect(ray(o, d, 0.001, maxT), s.accel, mask);
-    if (r.type == intersection_type::none) return h;
-    Quad q = s.quads[r.user_instance_id + r.primitive_id / 2];
+    float from = 0.001, t;
+    Quad q;
+    for (int i = 0;; i++) {
+        auto r = it.intersect(ray(o, d, from, maxT), s.accel, mask);
+        if (r.type == intersection_type::none) return h;
+        q = s.quads[r.user_instance_id + r.primitive_id / 2];
+        t = r.distance;
+        // shortcut: six gaps deep, then the leaf counts as solid. Faces inside a canopy are not meshed, so a thick
+        // one passes more light than its blocks would one by one
+        if (i == 6 || !inHole(s, q.props, o + d * t)) break;
+        from = t + 0.001;
+    }
     float4 m = unpack_unorm4x8_to_float(q.props);
     uint flags = q.props >> 24;
     h.hit = true;
-    h.t = r.distance;
+    h.t = t;
     h.face = (flags >> 1) & 7;
     h.plant = h.face == 6;
     if (h.plant) h.face = 1;
@@ -198,6 +225,7 @@ static Hit trace(Scene s, float3 o, float3 d, float maxT, uint mask) {
     h.glass = (flags & 32) != 0;
     h.ice = (flags & 64) != 0;
     h.listed = (flags & 128) != 0;
+    if (h.leaves && !h.plant) h.rough = 0.9;  // its byte holds the hole mask
     bool lava = !h.water && h.emit > 0 && lavaColor(h.albedo);
     if (h.water || lava) {  // the mesher stores the slope where other blocks have these two
         float2 slope = (m.xy * 255 - 127) / 127;
@@ -230,7 +258,11 @@ static bool clearPath(Scene s, float3 o, float3 d, float maxT) {
     it.assume_geometry_type(geometry_type::triangle);
     it.force_opacity(forced_opacity::opaque);
     it.accept_any_intersection(true);
-    return it.intersect(ray(o, d, 0.001, maxT), s.accel, SOLID).type == intersection_type::none;
+    auto r = it.intersect(ray(o, d, 0.001, maxT), s.accel, SOLID);
+    if (r.type == intersection_type::none) return true;
+    // only a leaf may let it through after all, and any hit is not the nearest: walk the ray again
+    if (!s.holes || !holeMask(s.quads[r.user_instance_id + r.primitive_id / 2].props)) return false;
+    return !trace(s, o, d, maxT, SOLID).hit;
 }
 
 // whether the segment from o to o + d * maxT meets the box; near-zero directions are nudged, fast math has no infinities
@@ -380,6 +412,10 @@ struct Bound {  // everything lighting needs, handed down as one
     texture2d<float, access::sample> skyMap;
 };
 
+// A bounce ray that leaves the scene has found the sky only where vanilla says sky light gets to: deep in a cave it has
+// merely run out of length. Full from level 4 of 15.
+static float skyReach(constant Uniforms& u, uint lightmap) { return u.p13.w > 0.5 ? saturate((lightmap >> 4) / 4.0) : 1; }
+
 static bool sunUp(constant Uniforms& u) { return u.sunColor.w > 0.5; }
 
 // Sunlight arriving at a point: a is its visibility. Stained glass turns it into coloured light in rgb instead, which
@@ -394,7 +430,7 @@ static float4 sunArriving(Bound b, float3 p, float3 n) {
 static float sunAt(Bound b, float3 p, float3 n) { return sunArriving(b, p, n).a; }
 
 // What one source gives a surface, before shadows.
-static float3 lampGives(Lamp l, float3 p, float3 n, bool flat_, bool body) {
+static float3 lampGives(Lamp l, float3 p, float3 n, bool flat_, bool body, bool real) {
     float3 to = l.pos.xyz - p;
     float d2 = length_squared(to), range2 = l.pos.w * l.pos.w;
     if (d2 >= range2) return 0;
@@ -404,7 +440,9 @@ static float3 lampGives(Lamp l, float3 p, float3 n, bool flat_, bool body) {
     float facing = flat_ ? 0.7 : saturate((dot(n, to) / sqrt(max(d2, 1e-4)) + wrap) / (1 + wrap));
     // a carried source sits inside its carrier, whose surface would otherwise face away from its own torch
     if (l.col.w > 0.5 && d2 < 1) facing = max(facing, 0.7);
-    return l.col.rgb * (facing * window * window * 1.6 / (1 + d2 * 0.1));
+    // real: closer to the inverse square of a small flame, brighter near it and dimmer far off
+    float fall = real ? 2.4 / (1 + d2 * 0.2) : 1.6 / (1 + d2 * 0.1);
+    return l.col.rgb * (facing * window * window * fall);
 }
 
 // Direct light from the list. Each sample picks one source in proportion to what it would give here (weighted
@@ -417,7 +455,7 @@ static float3 lampLight(Bound b, float3 p, float3 n, bool flat_, int samples, th
     float3 light[4];
     float total = 0, weight[4];
     for (int i = 0; i < count; i++) {
-        float3 c = lampGives(b.lamps[i], p, n, flat_, body);
+        float3 c = lampGives(b.lamps[i], p, n, flat_, body, b.u.p13.z > 0.5);
         float w = max3(c.x, c.y, c.z);
         if (w < 0.004) continue;
         total += w;
@@ -469,14 +507,14 @@ static float3 leaving(Bound b, float3 p, Hit h, float4 arriving) {
 
 // One new sample of the light arriving at a face: sun, one listed light, and one ray onwards. That ray reads the
 // face it lands on, so light keeps bouncing from frame to frame at the price of one bounce.
-static float4 gather(Bound b, float3 p, float3 n, thread uint& seed) {
+static float4 gather(Bound b, float3 p, float3 n, float open, thread uint& seed) {
     float seen;
     float4 got = float4(lampLight(b, p, n, false, 1, seed, seen), 0) + sunArriving(b, p, n);
     if (b.u.p0.x > 1) {
         float3 rd = cosineDir(n, float2(rnd(seed), rnd(seed)));
         Hit h = trace(b.s, p, rd, 32, SOLID);
         float3 kept = glassTint(b.s, b.u, p, rd, h.hit ? h.t : 32);
-        if (!h.hit) got.rgb += sky(b.u, b.cine, b.skyMap, rd) * kept;
+        if (!h.hit) got.rgb += sky(b.u, b.cine, b.skyMap, rd) * kept * open;
         else {
             float3 q = p + rd * h.t;
             weathered(b.cine, q - b.u.camOff.xyz, h);
@@ -497,7 +535,7 @@ static float4 arrivingAt(Bound b, float3 p, Hit h, bool2 measure, thread uint& s
     float count = at >= 0 ? b.cells[at].count : 0;
     float4 known = count >= 4 ? float4(half4(b.cells[at].light)) : float4(0);
     if (count >= 4 && !(count < 32 ? measure.x : measure.y)) return known;
-    float4 fresh = gather(b, p + h.n * 0.01, h.n, seed);
+    float4 fresh = gather(b, p + h.n * 0.01, h.n, skyReach(b.u, h.lightmap), seed);
     if (at >= 0 && all(isfinite(fresh))) {
         device Cell& c = b.cells[at];
         for (int i = 0; i < 4; i++) atomic_fetch_add_explicit(&c.sum[i], uint(fresh[i] * 1024 + 0.5), memory_order_relaxed);
@@ -870,10 +908,10 @@ static float caustic(float2 p, float t, float depth, float blur) {
 static float3 finite(float3 v) { return select(v, float3(0), isnan(v) || isinf(v)); }
 
 kernel void shadowMapKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration_structure accel [[buffer(1)]],
-                            const device Quad* quads [[buffer(3)]],
+                            const device Quad* quads [[buffer(3)]], constant uint* holes [[buffer(12)]],
                             texture2d<float, access::write> map [[texture(0)]],
                             uint2 id [[thread_position_in_grid]]) {
-    Scene s = {accel, quads};
+    Scene s = {accel, quads, holes};
     float3 x, y;
     sunBasis(u.sunDir.xyz, x, y);
     float2 q = ((float2(id) + 0.5) / float2(map.get_width(), map.get_height()) * 2 - 1) * u.p6.w;
@@ -1029,9 +1067,13 @@ static float sunSeen(constant Uniforms& u, Scene s, primitive_acceleration_struc
     float spread = foliage ? 0 : u.p1.z * 0.00463, spin = steady ? 0 : rnd(seed) * 6.2831853;
     int count = distant || spread == 0 ? 1 : int(u.p8.z);
     float lit = 0;
-    for (int i = 0; i < count; i++) {
+    int rays = count;
+    for (int i = 0; i < rays; i++) {
         int k = (i * (count / 2 + 1)) % count;  // consecutive rays land far apart
-        float radius = spread * sqrt((k + (steady ? 0.5 : rnd(seed))) / count), turn = spin + k * 2.399963;
+        // steady has no filter behind it, so its penumbra steps once per ray: a sequence that stays even however far it
+        // runs, so that edge pixels alone can carry on past the first few
+        float along = steady ? fract(0.5 + i * 0.7548776662) : (k + rnd(seed)) / count;
+        float radius = spread * sqrt(along), turn = steady ? 6.2831853 * fract(i * 0.5698402909) : spin + k * 2.399963;
         float3 d = normalize(sd + (side * cos(turn) + up * sin(turn)) * radius);
         float v;
         if (foliage) {
@@ -1042,17 +1084,18 @@ static float sunSeen(constant Uniforms& u, Scene s, primitive_acceleration_struc
         // from the surface itself, so feet stay attached to their shadow
         if (v > 0 && hitsEntity(entities, base + d * (onBlock ? 0.0 : 0.15), d)) v = 0;
         lit += v;
+        if (steady && count > 1 && i == count - 1 && lit > 0 && lit < count) rays = count * 3;
         // fully lit or fully dark: not an edge, stop early (steady rays keep going, or the edge would have holes)
         if (!steady && i == 1 && count > 2 && (lit == 0 || lit == 2)) {
-            count = 2;
+            count = rays = 2;
             break;
         }
     }
-    return lit / count;
+    return lit / rays;
 }
 
 kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration_structure accel [[buffer(1)]],
-                        const device Quad* quads [[buffer(3)]],
+                        const device Quad* quads [[buffer(3)]], constant uint* holes [[buffer(12)]],
                         depth2d<float, access::read> depthTex [[texture(0)]],
                         texture2d<float, access::read> smap [[texture(1)]],
                         texture2d<float, access::write> outLight [[texture(2)]],  // gi rgb, ao; ao -1: no new light
@@ -1068,7 +1111,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
                         constant Cine& cine [[buffer(8)]], texture2d<float, access::sample> skyMap [[texture(10)]],
                         texture2d<float, access::read> roof [[texture(11)]],
                         uint2 id [[thread_position_in_grid]]) {
-    Scene s = {accel, quads};
+    Scene s = {accel, quads, holes};
     Bound b = {u, s, entities, cells, lamps, cine, skyMap};
     float2 size = float2(outLight.get_width(), outLight.get_height());
     float2 dsize = float2(depthTex.get_width(), depthTex.get_height());
@@ -1131,7 +1174,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
         if (bounces == 0) continue;
         float3 kept = glassTint(s, u, o, rd, h.hit ? h.t : 32) * through;
         if (!h.hit) {
-            gi += sky(u, cine, skyMap, rd) * kept;
+            gi += sky(u, cine, skyMap, rd) * kept * (surf.hit ? skyReach(u, surf.lightmap) : 1);
             continue;
         }
         weathered(cine, o + rd * h.t - u.camOff.xyz, h);
@@ -1140,7 +1183,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
     }
     gi /= samples;
     ao = 1 - ao / samples * u.p0.w;
-    if ((foliage || distant) && bounces > 0) gi = sky(u, cine, skyMap, n);  // what open ground gets, so plants don't look darker
+    if ((foliage || distant) && bounces > 0) gi = sky(u, cine, skyMap, n) * (surf.hit ? skyReach(u, surf.lightmap) : 1);  // what open ground gets, so plants don't look darker
     if (foliage && !distant && bounces > 0) {  // but in or under a canopy most of the sky is hidden
         Hit above = tracePastPlants(s, p + float3(0, 0.05, 0), float3(0, 1, 0), 12);
         if (above.hit && above.leaves) {
@@ -1285,7 +1328,7 @@ kernel void handPickKernel(constant Uniforms& u [[buffer(0)]], instance_accelera
     int count = 0;
     float weight[8];
     for (int i = 0; i < int(u.p11.x); i++) {
-        float3 c = lampGives(lamps[i], eye, float3(0), true, true);
+        float3 c = lampGives(lamps[i], eye, float3(0), true, true, u.p13.z > 0.5);
         float w = max3(c.x, c.y, c.z);
         if (w < 0.004 || (count == 8 && w <= weight[7])) continue;
         int at = min(count, 7);
@@ -1322,7 +1365,7 @@ kernel void handKernel(constant Uniforms& u [[buffer(0)]], const device HandLamp
         float2 uv = (float2(id) + 0.5) / float2(out.get_width(), out.get_height());
         float3 rel = unproject(u, uv, d), n = depthNormal(u, depthTex, int2(id), rel, normalize(rel));
         float3 light = 0;
-        for (int k = 0; k < int(h.info.x); k++) light += lampGives(h.lamps[k], u.camOff.xyz + rel, n, false, true);
+        for (int k = 0; k < int(h.info.x); k++) light += lampGives(h.lamps[k], u.camOff.xyz + rel, n, false, true, u.p13.z > 0.5);
         float day = saturate(dot(u.sunColor.rgb, float3(0.333))) * h.info.y * u.sunColor.w;
         if (max3(light.r, light.g, light.b) > 0)
             c.rgb = lampRecolour(u, c.rgb, bodyColor(u, c.rgb, light), light, day, luma(u.skyLight.rgb) * h.info.z);
@@ -1371,14 +1414,16 @@ static void finished(constant Uniforms& u, texture2d<float, access::sample> last
 
 // linear light arriving at o from direction rd
 static float3 reflected(Bound b, depth2d<float, access::read> depthTex, texture2d<float, access::read> color,
-                        texture2d<float, access::sample> last, float3 o, float3 rd, float rough, bool2 refresh, thread uint& seed) {
+                        texture2d<float, access::sample> last, float3 o, float3 n, float3 rd, float rough, bool2 refresh, thread uint& seed) {
     constant Uniforms& u = b.u;
     Hit h = trace(b.s, o, rd, 128, SOLID);
     float3 col, ro = o - u.camOff.xyz;
+    bool pictured = false;  // taken from the game's picture, which has any glass in it already
     if (h.hit) {
         float4 point = float4(ro + rd * h.t, 1), light = 0;
         bool offScreen = !onScreen(u, depthTex, color, point, col);
         if (!offScreen) {
+            pictured = true;
             finished(u, last, point, col);
         } else {
             // shaded the way the composite shades what is on screen
@@ -1401,11 +1446,16 @@ static float3 reflected(Bound b, depth2d<float, access::read> depthTex, texture2
         // the screen caps a light source at white: its reflection needs what it really emits
         if (h.emit > 0) col = max(col, toLinear(h.albedo) * h.emit * 4 * u.p4.y);
     } else {
-        if (onScreen(u, depthTex, color, float4(rd, 0), col)) finished(u, last, float4(rd, 0), col);
+        if ((pictured = onScreen(u, depthTex, color, float4(rd, 0), col))) finished(u, last, float4(rd, 0), col);
         else col = b.cine.sky.x > 0.5 ? toDisplay(b.skyMap.sample(panorama, skyUv(rd)).rgb) : u.skyColor.rgb;
         col = toLinear(col);
+        if (!pictured) {  // the sky only where the surface the ray left can see any: caves end in missing faces
+            Hit from = trace(b.s, o, -n, 0.3, SOLID | WATER);
+            if (from.hit) col *= skyReach(u, from.lightmap);
+        }
     }
-    return col;
+    // a mirrored ray through stained glass takes its colour, as sunlight and lamp light do
+    return pictured ? col : col * glassTint(b.s, u, o, rd, h.hit ? h.t : 128);
 }
 
 // glass is marked in the geometry buffer by a longer normal
@@ -1469,11 +1519,11 @@ struct GlassRects { uint count, pad[3]; float4 at[64]; };  // filled by glassOnS
 // Sun visibility on its own grid, finer than the other rays: nothing filters or stretches it, so edges stay crisp.
 // shortcut: the trace pass still casts its own sun rays for stained glass and as the coarse value; drop them if they cost
 kernel void sunKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration_structure accel [[buffer(1)]],
-                      const device Quad* quads [[buffer(3)]], primitive_acceleration_structure entities [[buffer(4)]],
+                      const device Quad* quads [[buffer(3)]], constant uint* holes [[buffer(12)]], primitive_acceleration_structure entities [[buffer(4)]],
                       constant Cine& cine [[buffer(8)]], depth2d<float, access::read> depthTex [[texture(0)]],
                       texture2d<float, access::read> roof [[texture(1)]], texture2d<float, access::write> out [[texture(2)]],
                       uint2 id [[thread_position_in_grid]]) {
-    Scene s = {accel, quads};
+    Scene s = {accel, quads, holes};
     float2 uv = (float2(id) + 0.5) / float2(out.get_width(), out.get_height());
     int2 c = int2(uv * float2(depthTex.get_width(), depthTex.get_height()));
     float d = depthTex.read(uint2(c));
@@ -1537,7 +1587,7 @@ kernel void reflectClearKernel(texture2d<float, access::write> geom [[texture(0)
 // Up to one GGX ray per pixel, at twice the lighting resolution, given out by how much of it the eye will see.
 // Writes the light seen, without Fresnel, and 1; pixels without a ray write 0 there and live off their neighbours.
 kernel void reflectKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration_structure accel [[buffer(1)]],
-                          const device Quad* quads [[buffer(3)]],
+                          const device Quad* quads [[buffer(3)]], constant uint* holes [[buffer(12)]],
                           depth2d<float, access::read> depthTex [[texture(0)]],
                           texture2d<float, access::read> color [[texture(1)]],
                           texture2d<float, access::sample> field [[texture(2)]],
@@ -1557,7 +1607,7 @@ kernel void reflectKernel(constant Uniforms& u [[buffer(0)]], instance_accelerat
                           uint2 local [[thread_position_in_threadgroup]]) {
     uint2 id = tileAt(tiles, group.x) + local;
     if (id.x >= outSpec.get_width() || id.y >= outSpec.get_height()) return;
-    Scene s = {accel, quads};
+    Scene s = {accel, quads, holes};
     Bound b = {u, s, entities, cells, lamps, cine, skyMap};
     uint seed = hash(id.x + hash(id.y + hash(uint(u.camOff.w))));
     // the lighting pass keeps most of these faces current
@@ -1578,7 +1628,7 @@ kernel void reflectKernel(constant Uniforms& u [[buffer(0)]], instance_accelerat
         if (pane.hit && pane.glass) {
             float3 gn = dot(pane.n, look) > 0 ? -pane.n : pane.n;
             float3 gp = u.camOff.xyz + look * pane.t + gn * 0.01;
-            outSpec.write(float4(min(finite(reflected(b, depthTex, color, last, gp, reflect(look, gn), 0, refresh, seed)), float3(8)), 1), id);
+            outSpec.write(float4(min(finite(reflected(b, depthTex, color, last, gp, gn, reflect(look, gn), 0, refresh, seed)), float3(8)), 1), id);
             outGeom.write(float4(gn * 3.02, pane.t), id);
             return;
         }
@@ -1641,7 +1691,7 @@ kernel void reflectKernel(constant Uniforms& u [[buffer(0)]], instance_accelerat
     if (water && at.n.y > 0.9) rd.y = abs(rd.y);
 
     float3 o = at.p + at.n * at.eps;
-    float3 col = reflected(b, depthTex, color, last, o, rd, at.rough, refresh, seed);
+    float3 col = reflected(b, depthTex, color, last, o, at.n, rd, at.rough, refresh, seed);
     outSpec.write(float4(min(finite(col), float3(8)), 1), id);
 }
 

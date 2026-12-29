@@ -6,7 +6,10 @@ import net.minecraft.client.renderer.texture.SpriteContents;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +28,28 @@ final class Cutout {
 
     static void clear() {
         CACHE.clear();
+        HOLES.clear();
+    }
+
+    /** Masks of the gaps in leaf textures, 16 x 16 bits each, as rt.metal's inHole reads them. */
+    private static final List<int[]> HOLES = new ArrayList<>(); // client thread only
+    private static final ByteBuffer MASKS = ByteBuffer.allocateDirect(16 * 32).order(ByteOrder.nativeOrder());
+
+    /** The number of this leaf face's mask, from 1; 0 if it has no gaps or all sixteen are taken. */
+    static int leaf(BakedQuad quad) {
+        SpriteContents image = quad.materialInfo().sprite().contents();
+        int w = image.width(), h = image.height(), step = Math.max(1, Math.max(w, h) / 16);
+        int[] mask = new int[8];
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 16; x++)
+                if (!opaque(image, x * w / 16, y * h / 16, step, w, h)) mask[y / 2] |= 1 << (y % 2 * 16 + x);
+        if (Arrays.equals(mask, new int[8])) return 0;
+        for (int i = 0; i < HOLES.size(); i++) if (Arrays.equals(HOLES.get(i), mask)) return i + 1;
+        if (HOLES.size() == 16) return 0;
+        for (int i = 0; i < 8; i++) MASKS.putInt(HOLES.size() * 32 + i * 4, mask[i]);
+        HOLES.add(mask);
+        Native.setHoles(MASKS);
+        return HOLES.size();
     }
 
     private static float[] cut(BakedQuad q, int step) {
