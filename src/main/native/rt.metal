@@ -566,7 +566,6 @@ static float waveHeight(float2 p, float t, float dist, int layers, thread float&
 // (down the flow, across it) per 512 blocks; a flowing fluid drops about a block in six to nine.
 static float downhill(float2 p, float height, int2 cells, float t, float speed) {
     float along = height * 6 + t * speed;
-    p += (vnoise(p, int2(419, 431), 0) - 0.5) * float2(1.3, -0.9);  // no lattice
     float two = vnoise(float2(along, p.x + p.y), cells, 0) + vnoise(float2(along + 37, p.x - p.y), cells, 0);
     return saturate((two - 1) * 0.7 + 0.5);
 }
@@ -589,12 +588,14 @@ static float lavaHeat(float3 p, float2 world, float height, float3 n, float t, f
     } else {
         float2 at = world + warp * 1.6;
         float running = saturate(length(n.xz) * 12);  // any real slope counts in full, or each quad would differ
-        patch = mix(vnoise(at, int2(131, 139), float2(-0.015, 0.022) * t * float2(131, 139) / 512),
-                    downhill(at, height, int2(113, 149), t, 0.25), running);
+        // only what shows is computed: nearly every pixel is wholly still or wholly running
+        patch = running < 1 ? vnoise(at, int2(131, 139), float2(-0.015, 0.022) * t * float2(131, 139) / 512) : 0.0;
+        if (running > 0)
+            patch = mix(patch, vnoise(float2(height * 6 + t * 0.25, at.x + at.y), int2(113, 149), 0), running);
         // bent once more by the patches, so the cracks do not follow the noise's square lattice
         float2 bent = at + float2(patch - 0.5, 0.5 - patch) * 2.2;
-        seam = mix(vnoise(bent, int2(373, 359), float2(0.03, 0.017) * t * float2(373, 359) / 512),
-                   downhill(bent, height, int2(307, 353), t, 0.35), running);
+        seam = running < 1 ? vnoise(bent, int2(373, 359), float2(0.03, 0.017) * t * float2(373, 359) / 512) : 0.0;
+        if (running > 0) seam = mix(seam, downhill(bent, height, int2(307, 353), t, 0.35), running);
     }
     float crack = pow(saturate(1 - abs(seam * 2 - 1) * 1.6), 3.0);
     crack = mix(0.22, crack, saturate(1.5 - dist / 48));  // far lines would only shimmer
@@ -1981,8 +1982,9 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
                 wn = normalize(wn + float3(tilt.x, 0, tilt.z));
                 float detail = saturate(1 - dist / 64) * saturate(steep * 12);
                 float level = u.camOff.y + planeY + u.info.z;  // this water's height in the world
-                float long_ = downhill(at_, level, int2(1231, 373), u.p6.z, 1.8) - 0.5;
-                float fine = downhill(at_, level, int2(2551, 911), u.p6.z, 2.9) - 0.5;
+                float2 bent = at_ + (vnoise(at_, int2(419, 431), 0) - 0.5) * float2(1.3, -0.9);  // no lattice
+                float long_ = downhill(bent, level, int2(1231, 373), u.p6.z, 1.8) - 0.5;
+                float fine = downhill(bent, level, int2(2551, 911), u.p6.z, 2.9) - 0.5;
                 streak = (long_ + fine * 0.7) * detail;
                 wn = normalize(wn + float3(long_, 0, fine) * 0.18 * detail);
                 foam = smoothstep(0.2, 0.7, steep) * smoothstep(0.05, 0.35, long_ + fine) * 0.55 * detail;
