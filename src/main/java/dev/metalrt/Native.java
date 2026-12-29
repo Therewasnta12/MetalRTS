@@ -4,7 +4,6 @@ package dev.metalrt;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -72,10 +71,10 @@ final class Native {
 
     static native String render(long mrContext, long colorTexture, long depthTexture, ByteBuffer uniforms, int uniformBytes,
             ByteBuffer cine, int resolutionDivisor, int shadowMapSize, int denoisePasses, boolean denoiseReflections, boolean bloom,
-            int antiAlias, boolean motion, String shaderSource, int sunDiv);
+            int antiAlias, boolean motion, int sunDiv);
 
     /** Draws the sky into the world's picture before anything else is drawn. Null on success, else a message. */
-    static native String paintSky(long mrContext, long colorTexture, ByteBuffer cine, int cloudDivisor, String shaderSource);
+    static native String paintSky(long mrContext, long colorTexture, ByteBuffer cine, int cloudDivisor);
 
     /** How strong the graphics chip is: 0 basic, 1 medium, 2 strong. */
     static native int deviceTier();
@@ -89,10 +88,15 @@ final class Native {
         System.load(lib.toString());
     }
 
-    static String shaderSource() throws IOException {
-        // one program: the second file uses the first one's types and helpers
-        try (InputStream rt = resource("/rt.metal"); InputStream cinematic = resource("/cinematic.metal")) {
-            return new String(rt.readAllBytes(), StandardCharsets.UTF_8) + new String(cinematic.readAllBytes(), StandardCharsets.UTF_8);
+    /** Loads the built shaders and starts compiling what every frame needs (rtskit.h). Never waits. */
+    static native void warm(byte[] metallib, boolean reflections);
+
+    /** False while the startup pipelines compile. */
+    static native boolean ready();
+
+    static byte[] shaderLibrary() throws IOException {
+        try (InputStream in = resource("/metalrt.metallib")) {
+            return in.readAllBytes();
         }
     }
 

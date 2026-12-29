@@ -24,7 +24,7 @@ dependencies {
 
 def nativeDir = layout.buildDirectory.dir('natives')
 
-// The shader is also compiled at runtime; this offline pass only fails the build early on errors.
+// The acoustic shader is compiled at runtime; this offline pass only fails the build early on errors.
 def shaderCheck = { String task, String name, String... with ->
     tasks.register(task, Exec) {
         inputs.files "src/main/native/${name}.metal", with.collect { "src/main/native/${it}.metal" }
@@ -35,8 +35,17 @@ def shaderCheck = { String task, String name, String... with ->
                 '-o', nativeDir.get().file("check/${name}.air").asFile.path
     }
 }
-shaderCheck('checkShaders', 'cinematic', 'rt')  // cinematic.metal is appended to rt.metal
 shaderCheck('checkAcousticShader', 'acoustics')
+
+// The ray tracing and sky shaders ship compiled. cinematic.metal uses rt.metal's types, so they are one program.
+tasks.register('compileMetallib', Exec) {
+    inputs.files 'src/main/native/rt.metal', 'src/main/native/cinematic.metal'
+    outputs.file nativeDir.map { it.file('lib/metalrt.metallib') }
+    doFirst { nativeDir.get().dir('lib').asFile.mkdirs() }
+    commandLine 'xcrun', '--sdk', 'macosx', 'metal', '-std=metal4.1', '-mmacosx-version-min=26.0', '-Werror',
+            '-include', 'src/main/native/rt.metal', 'src/main/native/cinematic.metal',
+            '-o', nativeDir.get().file('lib/metalrt.metallib').asFile.path
+}
 
 def rustLib = nativeDir.map { it.file('rust/aarch64-apple-darwin/release/libmetalrt_core.a') }
 
@@ -53,7 +62,7 @@ tasks.register('compileRust', Exec) {
 }
 
 tasks.register('compileNative', Exec) {
-    inputs.files 'src/main/native/metalrt.mm', 'src/main/native/acoustics.mm', 'src/main/native/siliconrtskit.h'
+    inputs.files 'src/main/native/metalrt.mm', 'src/main/native/acoustics.mm', 'src/main/native/siliconrtskit.h', 'src/main/native/rtskit.h'
     inputs.files(tasks.named('compileRust'))  // relink when the Rust library changes
     outputs.file nativeDir.map { it.file('jar/libmetalrt.dylib') }
     def jdk = javaToolchains.compilerFor(java.toolchain).get().metadata.installationPath.asFile.path
@@ -76,11 +85,10 @@ tasks.register('compileUi', Exec) {
 }
 
 processResources {
-    dependsOn 'checkShaders', 'checkAcousticShader'
+    dependsOn 'checkAcousticShader'
+    from(tasks.named('compileMetallib'))
     from(tasks.named('compileNative'))
     from(tasks.named('compileUi'))
-    from('src/main/native/rt.metal')
-    from('src/main/native/cinematic.metal')
     from('src/main/native/record.metal')
     from('src/main/native/acoustics.metal')
     inputs.property 'version', project.version
@@ -100,6 +108,20 @@ tasks.register('buildAcousticTest', Exec) {
 tasks.register('testAcoustics', Exec) {
     dependsOn 'buildAcousticTest'
     commandLine nativeDir.get().file('test/acoustics_test').asFile.path, 'src/main/native/acoustics.metal'
+}
+
+// The pipeline cache against the built shader library; needs a Metal GPU, not the game.
+tasks.register('buildRtskitTest', Exec) {
+    inputs.files 'src/test/native/rtskit_test.mm', 'src/main/native/rtskit.h'
+    outputs.file nativeDir.map { it.file('test/rtskit_test') }
+    doFirst { nativeDir.get().dir('test').asFile.mkdirs() }
+    commandLine 'xcrun', '--sdk', 'macosx', 'clang++', '-arch', 'arm64', '-std=c++17', '-fobjc-arc', '-O2', '-Wall',
+            '-framework', 'Metal', '-framework', 'Foundation', 'src/test/native/rtskit_test.mm',
+            '-o', nativeDir.get().file('test/rtskit_test').asFile.path
+}
+tasks.register('testRtskit', Exec) {
+    dependsOn 'buildRtskitTest', 'compileMetallib'
+    commandLine nativeDir.get().file('test/rtskit_test').asFile.path, nativeDir.get().file('lib/metalrt.metallib').asFile.path
 }
 
 // Sky and clouds rendered without the game; writes build/sky.png to look at.

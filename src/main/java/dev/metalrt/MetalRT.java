@@ -45,7 +45,7 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
     private SiliconRTSKit.Camera frame;
     private Long terrainPipeline;
     private boolean recorded, wasRecorded;
-    private String shader;
+    private byte[] shaders;
     private boolean failed, historyValid;
     private int relitFrames; // frames left with a short lighting memory
     private int frameIndex;
@@ -161,7 +161,7 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         Throwable missing = null;
         try {
             Native.load();
-            shader = Native.shaderSource();
+            shaders = Native.shaderLibrary();
         } catch (Throwable t) {
             missing = t;
         }
@@ -173,6 +173,8 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
             LOG.error("MetalRT disabled: native library did not load (Apple Silicon only)", missing);
             return;
         }
+        Native.warm(shaders, Config.on("reflections"));
+        shaders = null;
         SiliconRTSKit.register(this);
         var f3 = DebugScreenEntries.register(Identifier.fromNamespaceAndPath("metalrt", "info"), (lines, level, a, b) -> {
             if (!Config.on("f3")) return;
@@ -265,7 +267,7 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
 
     @Override
     public boolean isActive() {
-        return !failed && Config.on("enabled") && !emergency() && Minecraft.getInstance().level != null && SiliconRTSKit.ready();
+        return !failed && Config.on("enabled") && !emergency() && Minecraft.getInstance().level != null && SiliconRTSKit.ready() && Native.ready();
     }
 
     private int aaMode() {
@@ -427,7 +429,7 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
             RenderTarget target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
             long context = SiliconRTSKit.submit(target.getColorTexture());
             String error = Native.paintSky(context, SiliconRTSKit.colorTexture(target), self.cine.buffer,
-                    Config.get("cloudRes") == 0 ? 4 : 2, self.shader);
+                    Config.get("cloudRes") == 0 ? 4 : 2);
             SiliconRTSKit.endPass();
             if (error == null) return self.cine.painted = true;
             self.fail(error);
@@ -469,7 +471,7 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         String error = Native.render(context, color, depth, uniforms,
                 uniforms.position(), cine.buffer, rayDivisor(), 1024 << Config.get("shadowRes"),
                 Config.on("denoiser") ? Config.get("denoise") : 0, Config.on("reflDenoise"),
-                Config.on("bloom"), aaMode(), Config.on("frameGen") || Config.get("debug") == 7, shader,
+                Config.on("bloom"), aaMode(), Config.on("frameGen") || Config.get("debug") == 7,
                 new int[] {0, 2, 1}[Config.get("sunRes")]);
         this.context = context;
         colorHandle = color;

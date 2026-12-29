@@ -23,6 +23,7 @@ public class RtGameTest implements FabricClientGameTest {
         Config.set("tonemap", 1);
         Config.set("reflStrength", 100);
         try (TestSingleplayerContext world = context.worldBuilder().create()) {
+            context.waitFor(mc -> Native.ready(), 2400);  // ray tracing starts when its pipelines are built
             var server = world.getServer();
             server.runCommand("gamemode spectator @a");
             server.runCommand("time set 3000");

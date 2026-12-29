@@ -14,11 +14,22 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include "rtskit.h"
 #include "siliconrtskit.h"
 
 static id<MTLDevice> gDevice;
 static id<MTLCommandQueue> gQueue;
-static NSMutableDictionary<NSString *, id<MTLComputePipelineState>> *gPipes;
+static RtPipelines gPipes;
+// Passes a setting can leave off; their pipelines are built when first asked for. Everything else is built at startup.
+static NSArray<NSString *> *const kReflect = @[ @"reflectKernel", @"reflectClearKernel", @"reflectTilesKernel", @"reflectTemporalKernel", @"reflectBlurKernel" ];
+static NSArray<NSString *> *const kSun = @[ @"sunKernel" ];
+static NSArray<NSString *> *const kShadowMap = @[ @"shadowMapKernel" ];
+static NSArray<NSString *> *const kRoof = @[ @"roofKernel", @"precipKernel" ];
+static NSArray<NSString *> *const kMotion = @[ @"motionKernel", @"taaKernel", @"interpKernel" ];
+static NSArray<NSString *> *const kCamera = @[ @"cameraKernel" ];
+static NSArray<NSString *> *const kDenoiser = @[ @"guideKernel", @"mergeKernel" ];
+static NSArray<NSString *> *gCore;  // set by warmUp
+static NSString *gWarmError;
 // Profiling only: METALRT_AB=<rt.metal>[:<rt.metal>...] takes turns with the built-in shader (B) every 24 frames,
 // so all (A1, A2...) are timed under the same clocks and load. They share their history, so the first 8 frames of a turn are
 // not counted.
@@ -144,15 +155,13 @@ static id<MTLTexture> makeTexture(MTLPixelFormat f, NSUInteger w, NSUInteger h) 
 
 static NSUInteger tilesIn(id<MTLTexture> t) { return ((t.width + 7) / 8) * ((t.height + 7) / 8); }
 
-static id<MTLLibrary> gLibrary;
-
 // Needs the picture's pixel format, so it waits for the first frame.
 static NSString *makeSplashPipes(MTLPixelFormat format) {
     NSError *err = nil;
     for (int kind = 0; kind < 3; kind++) {
         MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
-        d.vertexFunction = [gLibrary newFunctionWithName:@[ @"dropVertex", @"crownVertex", @"ringVertex" ][kind]];
-        d.fragmentFunction = [gLibrary newFunctionWithName:@"splashFragment"];
+        d.vertexFunction = [gPipes.library newFunctionWithName:@[ @"dropVertex", @"crownVertex", @"ringVertex" ][kind]];
+        d.fragmentFunction = [gPipes.library newFunctionWithName:@"splashFragment"];
         MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[0];
         c.pixelFormat = format;
         c.blendingEnabled = YES;  // premultiplied: alpha 0 adds light
@@ -166,22 +175,30 @@ static NSString *makeSplashPipes(MTLPixelFormat format) {
     return nil;
 }
 
-static NSString *setup(id<MTLDevice> device, NSString *source) {
-    if (![device supportsRaytracing]) return @"this GPU does not support Metal ray tracing";
+// Loads the built shader library and starts on the pipelines every frame needs. Never waits for them.
+static void warmUp(NSData *metallib, bool reflections) {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    if (![device supportsRaytracing]) gWarmError = @"this GPU does not support Metal ray tracing";
+    else gWarmError = gPipes.load(device, metallib);
+    if (gWarmError) return;
+    NSMutableArray<NSString *> *core = [NSMutableArray new];
+    NSMutableSet<NSString *> *optional = [NSMutableSet new];
+    for (NSArray *group in @[ kReflect, kSun, kShadowMap, kRoof, kMotion, kCamera, kDenoiser ]) [optional addObjectsFromArray:group];
+    for (NSString *name in gPipes.library.functionNames)
+        // splashes are drawn, see makeSplashPipes
+        if ([gPipes.library newFunctionWithName:name].functionType == MTLFunctionTypeKernel && ![optional containsObject:name])
+            [core addObject:name];
+    gCore = core;
+    gPipes.want(gCore);
+    if (reflections) gPipes.want(kReflect);
+}
+
+static NSString *setup(id<MTLDevice> device) {
+    if (gWarmError) return gWarmError;
+    if (NSString *error = gPipes.error(gCore)) return error;
     NSError *err = nil;
     MTLCompileOptions *opts = [MTLCompileOptions new];
     opts.languageVersion = (MTLLanguageVersion)((4 << 16) | 1);  // Metal 4.1
-    id<MTLLibrary> library = [device newLibraryWithSource:source options:opts error:&err];
-    if (!library) return err.localizedDescription;
-    gPipes = [NSMutableDictionary new];
-    for (NSString *name in library.functionNames) {
-        id<MTLFunction> fn = [library newFunctionWithName:name];
-        if (fn.functionType != MTLFunctionTypeKernel) continue;  // splashes are drawn, see makeSplashPipes
-        id<MTLComputePipelineState> p = [device newComputePipelineStateWithFunction:fn error:&err];
-        if (!p) return err.localizedDescription;
-        gPipes[name] = p;
-        if (gProfile) fprintf(stderr, "PIPE %s %lu\n", name.UTF8String, (unsigned long)p.maxTotalThreadsPerThreadgroup);
-    }
     if (const char *older = getenv("METALRT_AB")) {
         for (NSString *path in [@(older) componentsSeparatedByString:@":"]) {
             NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:&err];
@@ -194,7 +211,6 @@ static NSString *setup(id<MTLDevice> device, NSString *source) {
             gOthers.push_back(pipes);
         }
     }
-    gLibrary = library;
     gQueue = [device newCommandQueue];
     gEvent = [device newSharedEvent];
     if (!gQueue || !gEvent) return @"could not create a command queue";
@@ -455,12 +471,12 @@ static bool steady(const float *u) {
     return since > 120;
 }
 
+static NSUInteger gScalerTried[4];  // a size that was refused is not asked for again every frame
 static void makeScaler(id<MTLTexture> from, NSUInteger w, NSUInteger h) {
     static id<MTL4Compiler> compiler;
-    static NSUInteger tried[4];  // a size that was refused is not asked for again every frame
     const NSUInteger want[4] = {from.width, from.height, w, h};
-    if (!memcmp(tried, want, sizeof(want))) return;
-    memcpy(tried, want, sizeof(want));
+    if (!memcmp(gScalerTried, want, sizeof(want))) return;
+    memcpy(gScalerTried, want, sizeof(want));
     gScaler = nil;
     gSpecFull = nil;
     if (from.width == w || ![MTLFXSpatialScalerDescriptor supportsMetal4FX:gDevice]) return;
@@ -623,7 +639,7 @@ static void collect(Frame &f) {
 }
 
 // passes the other shader lacks run as built in
-static id<MTLComputePipelineState> pipeOf(NSString *name) { return (gUse ? gOthers[gUse - 1][name] : nil) ?: gPipes[name]; }
+static id<MTLComputePipelineState> pipeOf(NSString *name) { return (gUse ? gOthers[gUse - 1][name] : nil) ?: gPipes.get(name); }
 
 static void run(id<MTL4ComputeCommandEncoder> enc, Frame &f, NSString *name, id<MTLTexture> sizeOf,
                 NSArray<id<MTLTexture>> *textures, int constant = 0) {
@@ -696,6 +712,14 @@ static id<MTL4ComputeCommandEncoder> drawSplashes(id<MTL4ComputeCommandEncoder> 
         if (drops > 0 || crown) draws.push_back({(NSUInteger)i, (NSUInteger)drops, crown});
     }
     if (draws.empty()) return enc;
+    // built when the first splash is drawn; a few small ones, so compiled here rather than in the background
+    static bool refused = false;
+    if (!gDropPipe && !refused)
+        if (NSString *error = makeSplashPipes(target.pixelFormat)) {
+            NSLog(@"MetalRT: splashes: %@", error);
+            refused = true;
+        }
+    if (refused) return enc;
     [enc endEncoding];
     MTL4RenderPassDescriptor *pass = [MTL4RenderPassDescriptor new];
     pass.colorAttachments[0].texture = target;
@@ -761,6 +785,28 @@ static void glassOnScreen(const float *u, float *out) {
 }
 
 #define JNI(name) Java_dev_metalrt_Native_##name
+
+extern "C" JNIEXPORT void JNICALL JNI(warm)(JNIEnv *env, jclass, jbyteArray metallib, jboolean reflections) {
+    @autoreleasepool {
+        NSMutableData *data = [NSMutableData dataWithLength:env->GetArrayLength(metallib)];
+        env->GetByteArrayRegion(metallib, 0, (jsize)data.length, (jbyte *)data.mutableBytes);
+        warmUp(data, reflections);
+    }
+}
+
+// True once the startup pipelines have finished, or cannot: the next frame then reports why.
+extern "C" JNIEXPORT jboolean JNICALL JNI(ready)(JNIEnv *, jclass) {
+    static bool ready = false;  // render thread only
+    if (ready) return true;
+    @autoreleasepool {
+        if (!gWarmError && !(gCore && gPipes.want(gCore))) return false;
+        ready = true;
+        double ms = gPipes.milliseconds();
+        NSLog(@"MetalRT: %lu pipelines ready after %.0f ms", (unsigned long)gPipes.count(), ms);
+        if (gProfile) sample("rtskit.ready", ms);
+        return true;
+    }
+}
 
 // src/main/rust: borrows the three buffers for this call only
 extern "C" uint64_t metalrt_split_quads(const jint *interleaved, size_t quads, jint *positions, jint *data);
@@ -886,7 +932,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(interpolate)(JNIEnv *, jclass, jlong m
     @autoreleasepool {
         id<MTLTexture> color = (__bridge id<MTLTexture>)(void *)colorHandle;
         if (!color || !gFinal || !gInterp || !gMotion[0] || gStreak < 2 || color.width != gFinal.width || color.height != gFinal.height ||
-            color.pixelFormat != gFinal.pixelFormat) return false;
+            color.pixelFormat != gFinal.pixelFormat) return false;  // gStreak counts frames with motion, so kMotion is built
         id<MTL4CommandQueue> queue = frameQueueOf(mrContext, color.device);
         if (!queue) return false;
         int cur = gIdx, old = gIdx ^ 1;
@@ -897,7 +943,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(interpolate)(JNIEnv *, jclass, jlong m
                 id<MTLTexture> t = @[ gFinal, gWorld[cur], gWorld[old], gMotion[cur], gMotion[old], gInterp ][i];
                 [gTable setTexture:t.gpuResourceID atIndex:i];
             }
-            [enc setComputePipelineState:gPipes[@"interpKernel"]];
+            [enc setComputePipelineState:gPipes.get(@"interpKernel")];
             [enc setArgumentTable:gTable];
             [enc dispatchThreads:MTLSizeMake(color.width, color.height, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
             barrier(enc);
@@ -987,6 +1033,9 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(release)(JNIEnv *, jclass) {
         gRecord = nil;
         gSun = nil;
         dropDenoiser();
+        gScaler = nil;
+        gSpecFull = nil;
+        memset(gScalerTried, 0, sizeof(gScalerTried));
         return true;
     }
 }
@@ -1060,18 +1109,14 @@ extern "C" JNIEXPORT jint JNICALL JNI(deviceTier)(JNIEnv *, jclass) {
 
 // Drawn before the world, on its own command buffer. Null on success, else a message.
 extern "C" JNIEXPORT jstring JNICALL JNI(paintSky)(JNIEnv *env, jclass, jlong mrContext, jlong colorHandle,
-                                                   jobject cine, jint cloudDiv, jstring shader) {
+                                                   jobject cine, jint cloudDiv) {
     @autoreleasepool {
         auto fail = [&](NSString *m) { return env->NewStringUTF(m.UTF8String); };
         id<MTLTexture> color = (__bridge id<MTLTexture>)(void *)colorHandle;
         id<MTL4CommandQueue> queue = color ? frameQueueOf(mrContext, color.device) : nil;
         if (!queue) return fail(@"unsupported MetalRender version (queue)");
-        if (!gDevice) {
-            const char *src = env->GetStringUTFChars(shader, nullptr);
-            NSString *error = setup(color.device, @(src));
-            env->ReleaseStringUTFChars(shader, src);
-            if (error) return fail(error);
-        }
+        if (!gDevice)
+            if (NSString *error = setup(color.device)) return fail(error);
         float k[CINE];
         memcpy(k, env->GetDirectBufferAddress(cine), sizeof(k));
         bool clouds = k[K_CLOUD] > 0.5f, shade = k[K_LIGHT + 3] > 0;
@@ -1148,7 +1193,7 @@ extern "C" JNIEXPORT jstring JNICALL JNI(paintSky)(JNIEnv *env, jclass, jlong mr
 // Returns null on success, else a message.
 extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrContext, jlong colorHandle, jlong depthHandle,
                                                  jobject uniforms, jint uniformBytes, jobject cine, jint div, jint shadowRes,
-                                                 jint denoise, jboolean reflDenoise, jboolean bloom, jint aa, jboolean motion, jstring shader, jint sunDiv) {
+                                                 jint denoise, jboolean reflDenoise, jboolean bloom, jint aa, jboolean motion, jint sunDiv) {
     @autoreleasepool {
         auto fail = [&](NSString *m) { return env->NewStringUTF(m.UTF8String); };
         id<MTLTexture> color = (__bridge id<MTLTexture>)(void *)colorHandle;
@@ -1159,16 +1204,26 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         id<MTL4CommandQueue> frameQueue = frameQueueOf(mrContext, color.device, &why);
         if (why) return fail(why);
 
-        if (!gDevice) {
-            const char *src = env->GetStringUTFChars(shader, nullptr);
-            NSString *error = setup(color.device, @(src));
-            env->ReleaseStringUTFChars(shader, src);
-            if (error) return fail(error);
-        }
+        if (!gDevice)
+            if (NSString *error = setup(color.device)) return fail(error);
         float u[256] = {0};
         memcpy(u, env->GetDirectBufferAddress(uniforms), MIN((size_t)uniformBytes, sizeof(u)));
         float k[CINE];
         memcpy(k, env->GetDirectBufferAddress(cine), sizeof(k));
+        auto usableNow = [](NSArray<NSString *> *names) { return gPipes.want(names) && !gPipes.error(names); };
+        if (u[76] > 0.5f && !usableNow(kReflect)) u[76] = 0;
+        if ((int)u[73] == 1 && !usableNow(kShadowMap)) u[73] = 2;  // ray traced until the map's pipeline is there
+        if (sunDiv && (int)u[73] == 2 && !usableNow(kSun)) sunDiv = 0;
+        if ((k[K_FALL] > 0 || k[K_FALL + 1] > 0 || k[K_SURF] > 0 || k[K_SURF + 1] > 0) && !usableNow(kRoof))
+            k[K_FALL] = k[K_FALL + 1] = k[K_SURF] = k[K_SURF + 1] = 0;
+        if ((aa == 2 || motion || k[K_LENS + 2] > 0) && !usableNow(kMotion)) {
+            if (aa == 2) aa = 1;  // FXAA meanwhile
+            motion = false;
+            k[K_LENS + 2] = 0;
+        }
+        if ((k[K_LENS] > 0 || k[K_LENS + 2] > 0 || k[K_LENS + 3] > 0 || k[K_FILM] > 0 || k[K_FILM + 1] > 0 || k[K_GRADE] > 0.5f) && !usableNow(kCamera))
+            k[K_LENS] = k[K_LENS + 2] = k[K_LENS + 3] = k[K_FILM] = k[K_FILM + 1] = k[K_GRADE] = 0;
+        if (u[216] > 0.5f && !usableNow(kDenoiser)) u[216] = 0;
         bool sky = k[K_SKY] > 0.5f && gSkyMap, fog = k[K_FOG] > 0.5f;
         if (!sky) gSkyMs = 0;
         bool camera = k[K_LENS] > 0 || k[K_LENS + 2] > 0 || k[K_LENS + 3] > 0 || k[K_FILM] > 0 || k[K_FILM + 1] > 0 || k[K_GRADE] > 0.5f;
@@ -1238,8 +1293,6 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         memcpy((char *)f.constants.contents + CINE_AT, k, sizeof(k));
         gFluids.resize(kFluidsMax / 4);
         memcpy((char *)f.constants.contents + kFluidsAt, gFluids.data(), kFluidsMax);
-        if (!gDropPipe)
-            if (NSString *error = makeSplashPipes(color.pixelFormat)) return fail(error);
         gWidth = color.width;
         gHeight = color.height;
 
