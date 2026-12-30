@@ -10,7 +10,14 @@ import java.nio.file.StandardCopyOption;
 
 final class Native {
     /** Vertices only for sections whose table row says where theirs start; the others keep what was sent before. */
-    static native void setScene(ByteBuffer vertices, ByteBuffer quads, int quadCount, ByteBuffer sections, int sectionCount);
+    /** Stores a section or far tile; false when nothing about it changed. */
+    static native boolean putMesh(boolean far, long key, int[] positions, int[] data, int quads, int solid, int glass,
+            float[] lamps, int originX, int originZ, boolean real);
+    static native void removeMesh(boolean far, long key);
+    static native void clearScene();
+    /** Chooses and packs what is stored; returns the lamps. out: quads, sections, reach, whether some wait. */
+    static native float[] uploadScene(int[] params, double lookX, double lookZ, double[] out);
+    static native int[] pendingScene();
 
     static native void setLights(ByteBuffer lights, int count);
 

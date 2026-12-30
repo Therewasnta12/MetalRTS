@@ -279,6 +279,45 @@ static bool refreshMaterials() {
     return true;
 }
 
+// One section whose shape changed. Its structures are sized and allocated on whichever core takes it.
+struct Fresh {
+    const Corners *corners;
+    NSUInteger counts[3];
+    NSUInteger at;  // its first corner float in the shared vertex buffer
+    Blas blas;
+    MTLPrimitiveAccelerationStructureDescriptor *desc[3];
+    NSUInteger scratch[3];
+};
+
+static bool prepare(Fresh &f, id<MTLBuffer> verts, id<MTLBuffer> indices) {
+    memcpy((float *)verts.contents + f.at, f.corners->verts.data(), f.corners->verts.size() * 4);
+    f.blas.glass = {simd_make_float3(INFINITY, INFINITY, INFINITY), simd_make_float3(-INFINITY, -INFINITY, -INFINITY)};
+    for (const float *p = f.corners->verts.data() + f.counts[0] * 12, *end = p + f.counts[1] * 12; p < end; p += 3) {
+        simd_float3 v = simd_make_float3(p[0], p[1], p[2]);
+        f.blas.glass = {simd_min(f.blas.glass.lo, v), simd_max(f.blas.glass.hi, v)};
+    }
+    NSUInteger at = 0;
+    for (int kind = 0; kind < 3; at += f.counts[kind++]) {
+        if (!f.counts[kind]) continue;
+        MTLAccelerationStructureTriangleGeometryDescriptor *geo = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
+        geo.vertexBuffer = verts;
+        geo.vertexBufferOffset = f.at * 4 + at * 48;
+        geo.vertexStride = 12;
+        geo.indexBuffer = indices;
+        geo.indexType = MTLIndexTypeUInt32;
+        geo.triangleCount = f.counts[kind] * 2;
+        geo.opaque = YES;
+        MTLPrimitiveAccelerationStructureDescriptor *desc = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
+        desc.geometryDescriptors = @[ geo ];
+        MTLAccelerationStructureSizes sizes = [gDevice accelerationStructureSizesWithDescriptor:desc];
+        f.blas.accel[kind] = [gDevice newAccelerationStructureWithSize:sizes.accelerationStructureSize];
+        if (!f.blas.accel[kind]) return false;
+        f.desc[kind] = desc;
+        f.scratch[kind] = (sizes.buildScratchBufferSize + 255) & ~(NSUInteger)255;
+    }
+    return true;
+}
+
 static void buildScene(id<MTLCommandBuffer> cb) {
     Timed timed{"cpu.buildScene"};
     gPending = false;
@@ -315,46 +354,62 @@ static void buildScene(id<MTLCommandBuffer> cb) {
         }
     }
 
+    // the sections to build, found serially, then prepared on all cores
+    std::vector<Fresh> fresh;
+    std::vector<int> made(count, -1);  // per row: its entry in fresh
+    NSUInteger floats = 0;
+    for (size_t i = 0; i < count; i++) {
+        const int32_t *s = &gPendingSections[i * kSection];
+        uint64_t key = (uint64_t)(uint32_t)s[0] << 32 | (uint32_t)s[1];
+        auto old = gSections.find(key);
+        if (old != gSections.end() && old->second.version == s[2]) continue;
+        auto sent = gPendingVerts.find(key);
+        if (sent == gPendingVerts.end() || sent->second.version != s[2]) continue;
+        Fresh f = {};
+        f.corners = &sent->second;
+        f.counts[0] = s[8], f.counts[1] = s[9], f.counts[2] = s[4] - s[8] - s[9];
+        f.at = floats;
+        f.blas.version = s[2];
+        floats += sent->second.verts.size();
+        made[i] = (int)fresh.size();
+        fresh.push_back(f);
+    }
+    std::atomic<bool> failed{false};
+    if (!fresh.empty()) {
+        Timed prepared{"cpu.build.prepare"};
+        id<MTLBuffer> verts = [gDevice newBufferWithLength:floats * 4 options:MTLResourceStorageModeShared];
+        if (!verts) return;
+        Fresh *all = fresh.data();
+        std::atomic<bool> *bad = &failed;
+        id<MTLBuffer> ix = indices;
+        dispatch_apply(fresh.size(), DISPATCH_APPLY_AUTO, ^(size_t i) {
+            @autoreleasepool {
+                if (!prepare(all[i], verts, ix)) *bad = true;
+            }
+        });
+    }
+    if (failed) return;
+
     for (size_t i = 0; i < count; i++) {
         const int32_t *s = &gPendingSections[i * kSection];
         uint64_t key = (uint64_t)(uint32_t)s[0] << 32 | (uint32_t)s[1];
         // each kind gets its own structure and mask bit: rays that ignore water or glass never enter it
         const NSUInteger counts[3] = {(NSUInteger)s[8], (NSUInteger)s[9], (NSUInteger)(s[4] - s[8] - s[9])};
-        auto old = gSections.find(key);
-        Blas blas = {s[2], {nil, nil, nil}, {}};
-        if (old != gSections.end() && old->second.version == s[2]) blas = old->second;
-        else {
-            auto sent = gPendingVerts.find(key);
-            if (sent == gPendingVerts.end() || sent->second.version != s[2]) continue;
-            id<MTLBuffer> verts = [gDevice newBufferWithBytes:sent->second.verts.data() length:sent->second.verts.size() * 4
-                                                      options:MTLResourceStorageModeShared];
-            blas.glass = {simd_make_float3(INFINITY, INFINITY, INFINITY), simd_make_float3(-INFINITY, -INFINITY, -INFINITY)};
-            for (const float *p = sent->second.verts.data() + counts[0] * 12, *end = p + counts[1] * 12; p < end; p += 3) {
-                simd_float3 v = simd_make_float3(p[0], p[1], p[2]);
-                blas.glass = {simd_min(blas.glass.lo, v), simd_max(blas.glass.hi, v)};
-            }
-            NSUInteger at = 0;
-            for (int kind = 0; kind < 3; at += counts[kind++]) {
-                if (!counts[kind]) continue;
-                MTLAccelerationStructureTriangleGeometryDescriptor *geo = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
-                geo.vertexBuffer = verts;
-                geo.vertexBufferOffset = at * 48;
-                geo.vertexStride = 12;
-                geo.indexBuffer = indices;
-                geo.indexType = MTLIndexTypeUInt32;
-                geo.triangleCount = counts[kind] * 2;
-                geo.opaque = YES;
-                MTLPrimitiveAccelerationStructureDescriptor *desc = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
-                desc.geometryDescriptors = @[ geo ];
-                MTLAccelerationStructureSizes sizes = [gDevice accelerationStructureSizesWithDescriptor:desc];
-                id<MTLAccelerationStructure> accel = [gDevice newAccelerationStructureWithSize:sizes.accelerationStructureSize];
-                if (!verts || !accel) return;
-                blas.accel[kind] = accel;
-                [descs addObject:desc];
-                [targets addObject:accel];
+        Blas blas;
+        if (made[i] >= 0) {
+            const Fresh &f = fresh[made[i]];
+            blas = f.blas;
+            for (int kind = 0; kind < 3; kind++) {
+                if (!f.desc[kind]) continue;
+                [descs addObject:f.desc[kind]];
+                [targets addObject:blas.accel[kind]];
                 offsets.push_back(scratchSize);
-                scratchSize += (sizes.buildScratchBufferSize + 255) & ~(NSUInteger)255;
+                scratchSize += f.scratch[kind];
             }
+        } else {
+            auto old = gSections.find(key);
+            if (old == gSections.end() || old->second.version != s[2]) continue;
+            blas = old->second;
         }
         next[key] = blas;
 
@@ -421,6 +476,7 @@ static void buildScene(id<MTLCommandBuffer> cb) {
     gSections = std::move(next);
     gUsed = used;
     gPendingVerts.clear();
+    Timed resident{"cpu.build.residency"};
     gSceneResident = [gDevice newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:nil];
     for (id<MTLAllocation> a in used) [gSceneResident addAllocation:a];
     [gSceneResident addAllocation:accel];
@@ -655,8 +711,9 @@ static void collect(Frame &f, bool whole = true) {
 // passes the other shader lacks run as built in
 static id<MTLComputePipelineState> pipeOf(NSString *name) { return (gUse ? gOthers[gUse - 1][name] : nil) ?: gPipes.get(name); }
 
+// overlap: the next pass shares nothing with this one, so the GPU may run them together; the caller adds the barrier
 static void run(id<MTL4ComputeCommandEncoder> enc, Frame &f, NSString *name, id<MTLTexture> sizeOf,
-                NSArray<id<MTLTexture>> *textures, int constant = 0) {
+                NSArray<id<MTLTexture>> *textures, int constant = 0, bool overlap = false) {
     id<MTLComputePipelineState> pipe = pipeOf(name);
     if (!pipe) return;  // the older shader of an A/B run has no such pass
     for (NSUInteger i = 0; i < textures.count; i++) [gTable setTexture:textures[i].gpuResourceID atIndex:i];
@@ -666,7 +723,7 @@ static void run(id<MTL4ComputeCommandEncoder> enc, Frame &f, NSString *name, id<
     [enc setComputePipelineState:pipe];
     [enc setArgumentTable:gTable];
     [enc dispatchThreads:MTLSizeMake(sizeOf.width, sizeOf.height, sizeOf.depth) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-    barrier(enc);
+    if (!overlap || f.stamps) barrier(enc);  // a timed pass must not share its time
     if (f.stamps) {
         std::string pass(name.UTF8String);
         if (constant) pass += "." + std::to_string(constant);
@@ -848,6 +905,22 @@ extern "C" JNIEXPORT jlong JNICALL JNI(splitQuads)(JNIEnv *env, jclass, jintArra
 
 extern "C" float metalrt_select_lamps(const float *lamps, size_t count, const double *eye, const int32_t *origin,
         float *out, size_t room);
+struct SceneParams {
+    int32_t values[10];  // centre x y z, min y, radius, far blocks, limit, cap, urgent chunks, view first
+    double look[2];
+};
+struct ScenePlan {
+    int64_t quads, sections, fresh, lamps;
+    double reach;
+    int64_t waiting;
+};
+extern "C" bool metalrt_scene_put(bool far, int64_t key, const int32_t *positions, const int32_t *data, size_t quads,
+        int32_t solid, int32_t glass, const float *lamps, size_t floats, const int32_t *origin, bool real);
+extern "C" void metalrt_scene_remove(bool far, int64_t key);
+extern "C" void metalrt_scene_clear();
+extern "C" void metalrt_scene_plan(const SceneParams *params, ScenePlan *out);
+extern "C" void metalrt_scene_write(int32_t *table, size_t sections, int32_t *quads, size_t count, int32_t *corners,
+        size_t fresh, float *lamps, size_t floats);
 
 // appends at light number `at` of the direct buffer; see Lamps.java for the layout
 extern "C" JNIEXPORT jfloat JNICALL JNI(selectLamps)(JNIEnv *env, jclass, jfloatArray lamps, jint count, jdouble eyeX,
@@ -870,20 +943,80 @@ extern "C" JNIEXPORT jfloat JNICALL JNI(selectLamps)(JNIEnv *env, jclass, jfloat
     return reach;
 }
 
-extern "C" JNIEXPORT void JNICALL JNI(setScene)(JNIEnv *env, jclass, jobject verts, jobject quads, jint quadCount,
-                                              jobject sections, jint sectionCount) {
+extern "C" JNIEXPORT jboolean JNICALL JNI(putMesh)(JNIEnv *env, jclass, jboolean far, jlong key, jintArray positions,
+        jintArray data, jint quads, jint solid, jint glass, jfloatArray lamps, jint originX, jint originZ, jboolean real) {
+    Timed timed{"cpu.scene.put"};
+    if (quads < 0 || env->GetArrayLength(positions) < quads * 12LL || env->GetArrayLength(data) < quads * 2LL) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "mesh arrays too short");
+        return false;
+    }
+    jsize floats = env->GetArrayLength(lamps) / 5 * 5;
+    static std::vector<int32_t> p, d;
+    static std::vector<float> l;
+    p.resize((size_t)quads * 12), d.resize((size_t)quads * 2), l.resize(floats);
+    env->GetIntArrayRegion(positions, 0, (jsize)p.size(), p.data());
+    env->GetIntArrayRegion(data, 0, (jsize)d.size(), d.data());
+    env->GetFloatArrayRegion(lamps, 0, floats, l.data());
+    const int32_t origin[] = {originX, originZ};
+    return metalrt_scene_put(far, key, p.data(), d.data(), quads, solid, glass, l.data(), floats, origin, real);
+}
+
+extern "C" JNIEXPORT void JNICALL JNI(removeMesh)(JNIEnv *, jclass, jboolean far, jlong key) {
+    metalrt_scene_remove(far, key);
+}
+
+extern "C" JNIEXPORT void JNICALL JNI(clearScene)(JNIEnv *, jclass) {
+    metalrt_scene_clear();
+    gPendingQuads.clear();
+    gPendingSections.clear();
+    gPendingVerts.clear();
+    gPending = true;
+}
+
+// Chooses and packs the stored sections for the player at centre. out: quads, sections, reach, whether some wait.
+extern "C" JNIEXPORT jfloatArray JNICALL JNI(uploadScene)(JNIEnv *env, jclass, jintArray values, jdouble lookX,
+        jdouble lookZ, jdoubleArray out) {
     Timed timed{"cpu.setScene"};
-    float *v = (float *)env->GetDirectBufferAddress(verts);
-    uint32_t *q = (uint32_t *)env->GetDirectBufferAddress(quads);
-    gPendingQuads.assign(q, q + (size_t)quadCount * 2);
-    int32_t *s = (int32_t *)env->GetDirectBufferAddress(sections);
-    gPendingSections.assign(s, s + (size_t)sectionCount * kSection);
-    if (!sectionCount) gPendingVerts.clear();
-    for (jint i = 0; i < sectionCount; i++, s += kSection)
+    SceneParams params = {};
+    env->GetIntArrayRegion(values, 0, 10, params.values);
+    params.look[0] = lookX, params.look[1] = lookZ;
+    ScenePlan plan = {};
+    metalrt_scene_plan(&params, &plan);
+    static std::vector<int32_t> corners;
+    std::vector<float> lamps((size_t)plan.lamps);
+    gPendingSections.resize((size_t)plan.sections * kSection);
+    gPendingQuads.resize((size_t)plan.quads * 2);
+    corners.resize((size_t)plan.fresh * 12);
+    metalrt_scene_write(gPendingSections.data(), plan.sections, (int32_t *)gPendingQuads.data(), plan.quads,
+                        corners.data(), plan.fresh, lamps.data(), plan.lamps);
+    if (!plan.sections) gPendingVerts.clear();
+    const float *v = (const float *)corners.data();
+    for (const int32_t *s = gPendingSections.data(), *end = s + gPendingSections.size(); s < end; s += kSection)
         if (s[10] >= 0)
             gPendingVerts[(uint64_t)(uint32_t)s[0] << 32 | (uint32_t)s[1]] =
                     {s[2], std::vector<float>(v + (size_t)s[10] * 12, v + ((size_t)s[10] + s[4]) * 12)};
     gPending = true;
+    const double result[] = {(double)plan.quads, (double)plan.sections, plan.reach, (double)plan.waiting};
+    env->SetDoubleArrayRegion(out, 0, 4, result);
+    jfloatArray to = env->NewFloatArray((jsize)lamps.size());
+    if (to) env->SetFloatArrayRegion(to, 0, (jsize)lamps.size(), lamps.data());
+    return to;
+}
+
+// For RustCheck: the table and quad words as the next build will see them, then the corners it was sent.
+extern "C" JNIEXPORT jintArray JNICALL JNI(pendingScene)(JNIEnv *env, jclass) {
+    std::vector<int32_t> all = gPendingSections;
+    all.insert(all.end(), gPendingQuads.begin(), gPendingQuads.end());
+    for (size_t i = 0; i < gPendingSections.size(); i += kSection) {
+        const int32_t *s = &gPendingSections[i];
+        if (s[10] < 0) continue;
+        const Corners &c = gPendingVerts[(uint64_t)(uint32_t)s[0] << 32 | (uint32_t)s[1]];
+        const int32_t *bits = (const int32_t *)c.verts.data();
+        all.insert(all.end(), bits, bits + c.verts.size());
+    }
+    jintArray to = env->NewIntArray((jsize)all.size());
+    if (to) env->SetIntArrayRegion(to, 0, (jsize)all.size(), all.data());
+    return to;
 }
 
 extern "C" JNIEXPORT void JNICALL JNI(setLights)(JNIEnv *env, jclass, jobject lights, jint count) {
@@ -1098,6 +1231,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(release)(JNIEnv *, jclass) {
         gSceneResident = nil;
         gSections.clear();
         gPendingVerts.clear();
+        metalrt_scene_clear();
         gPendingQuads = {};
         gPendingSections = {};
         gEntityVerts = {};
@@ -1445,10 +1579,12 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         stamp(enc, f, "start");
         copy(enc, @[ color, depth ], @[ gColor, gDepth ]);
         stamp(enc, f, "copy.in");
-        if (waves) run(enc, f, @"waveKernel", gWave[0], @[ gWave[old], gWave[cur], gField ]);
-        run(enc, f, @"resolveKernel", gField, @[]);  // one thread per cell of the light cache
-        if (roofed) run(enc, f, @"roofKernel", gRoof, @[ gRoof ], roofNew ? 1 : 0);
-        if (shadowMode == 1) run(enc, f, @"shadowMapKernel", gShadow, @[ gShadow ]);
+        // these four write different resources and read none of each other's
+        if (waves) run(enc, f, @"waveKernel", gWave[0], @[ gWave[old], gWave[cur], gField ], 0, true);
+        run(enc, f, @"resolveKernel", gField, @[], 0, true);  // one thread per cell of the light cache
+        if (roofed) run(enc, f, @"roofKernel", gRoof, @[ gRoof ], roofNew ? 1 : 0, true);
+        if (shadowMode == 1) run(enc, f, @"shadowMapKernel", gShadow, @[ gShadow ], 0, true);
+        barrier(enc);
         run(enc, f, @"traceKernel", gMat, @[ gDepth, gShadow ?: gPlain, gLight[2], gRefl[2], gGeom[cur], gMat, gColor, gField,
             gCount[old], gGeom[old], skyMap, roof, gRefl[old] ]);
         if (gSun) run(enc, f, @"sunKernel", gSun, @[ gDepth, roof, gSun, gGeom[cur], gMat ]);
@@ -1525,12 +1661,14 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
             [enc waitForFence:gScalerFence beforeEncoderStages:MTLStageDispatch | MTLStageBlit];
             stamp(enc, f, "metalfx");
         }
+        // fog and bloom share no output: the barriers of the bloom chain, or the one below, cover both
+        if (fog) run(enc, f, @"fogKernel", gFog[cur], @[ gDepth, gFog[old], gFog[cur], skyMap, shade ], 0, true);
+        if (fog && !bloom) barrier(enc);
         if (bloom) {
             run(enc, f, @"brightKernel", gBloom[0], @[ gColor, r, gBloom[0], gGeom[cur] ]);
             run(enc, f, @"blurKernel", gBloom[0], @[ gBloom[0], gBloom[1] ], 0);
             run(enc, f, @"blurKernel", gBloom[0], @[ gBloom[1], gBloom[0] ], 1);
         }
-        if (fog) run(enc, f, @"fogKernel", gFog[cur], @[ gDepth, gFog[old], gFog[cur], skyMap, shade ]);
         [gTable setAddress:record.gpuAddress atIndex:13];
         sortTiles(enc, f, @"compositeTilesKernel", @[ gGeom[cur], gOut, gSpecGeom[cur] ?: gPlain ], gOut);
         NSArray *layers = @[ gColor, l, r, gGeom[cur], gMat, gBloom[0], gOut, gDepth, gField, spec, gSpecGeom[cur] ?: gPlain,
