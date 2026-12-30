@@ -1,6 +1,6 @@
 # Experimental Blood backend
 
-Rust is the default. Blood is opt-in, and meshes plain cubes and splits quads; everything else stays in Java and Rust
+Rust is the default. Blood is opt-in (the Blood settings tab, or the flag below), and meshes plain cubes and far terrain faces and splits quads; everything else stays in Java and Rust
 (lamp selection included). Metal rendering is unchanged.
 
 ## Toolchain

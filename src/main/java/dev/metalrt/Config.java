@@ -263,6 +263,10 @@ final class Config {
         slider("grain", "Film grain", 0, 100, 0, "%", "");
         slider("fringe", "Chromatic aberration", 0, 100, 0, "%", "");
 
+        section = "Blood";
+        toggle("blood", "Blood backend", false,
+                "Experimental: cube and far terrain meshing run in Blood, with the same picture and no measured speedup. Needs a build with Blood included.");
+
         section = "Ray traced audio";
         toggle("acoustics", "Ray traced audio", false, "Experimental. Works even with ray tracing graphics off.");
         choice("acQuality", "Acoustic quality", 1, "Rays, sound sources and update rate.", "Low", "Medium", "High");

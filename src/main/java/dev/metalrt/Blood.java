@@ -18,33 +18,39 @@ import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
 /**
- * The optional Blood backend (src/main/blood): -Dmetalrt.backend=blood. Nothing is loaded otherwise. A load failure
- * or a trap is logged, and from then on the Rust path runs and {@link #describe} says so.
+ * The optional Blood backend (src/main/blood): the Blood setting, or -Dmetalrt.backend=blood to force it. Nothing is
+ * loaded until one of them asks. A load failure or a trap is logged, and from then on the Rust path runs and
+ * {@link #describe} says so.
  */
 final class Blood {
     private static final String NAME = System.getProperty("metalrt.backend", "rust");
-    static final boolean REQUESTED = NAME.equals("blood");
+    private static final boolean FORCED = NAME.equals("blood");
     /** Mesh every section both ways and compare (game tests). */
     static final boolean VERIFY = Boolean.getBoolean("metalrt.backend.verify");
     private static volatile String failure;
-    // static final, so the JIT can inline the calls as it would any constant handle
-    private static final MethodHandle SPLIT, MESH, TRAP;
 
     static {
-        if (!REQUESTED && !NAME.equals("rust")) {
-            failure = "unknown metalrt.backend " + NAME;
-            LoggerFactory.getLogger("metalrt").error("metalrt.backend must be rust or blood, not {}; using Rust", NAME);
+        if (!FORCED && !NAME.equals("rust"))
+            LoggerFactory.getLogger("metalrt").error("metalrt.backend must be rust or blood, not {}; ignoring it", NAME);
+    }
+
+    /** Loaded on first use. static final, so the JIT can inline the calls as it would any constant handle. */
+    private static final class Lib {
+        static final MethodHandle SPLIT, MESH, TRAP, FAR;
+
+        static {
+            MethodHandle[] handles = load("/libmetalrt_blood.dylib");
+            SPLIT = handles == null ? null : handles[0];
+            MESH = handles == null ? null : handles[1];
+            TRAP = handles == null ? null : handles[2];
+            FAR = handles == null ? null : handles[3];
         }
-        MethodHandle[] handles = REQUESTED ? load("/libmetalrt_blood.dylib") : null;
-        SPLIT = handles == null ? null : handles[0];
-        MESH = handles == null ? null : handles[1];
-        TRAP = handles == null ? null : handles[2];
     }
 
     private Blood() {
     }
 
-    /** The split, mesh and trap calls, or null after reporting why not. */
+    /** The split, mesh, trap and far calls, or null after reporting why not. */
     private static MethodHandle[] load(String resource) {
         try (InputStream in = Blood.class.getResourceAsStream(resource)) {
             if (in == null) throw new IllegalStateException("not in the jar; build with -Pmetalrt.blood");
@@ -60,7 +66,9 @@ final class Blood {
                     ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG,
                     JAVA_INT, ADDRESS, JAVA_LONG), Linker.Option.critical(true));
             MethodHandle trap = linker.downcallHandle(library.findOrThrow("blood_last_trap_code"), FunctionDescriptor.of(JAVA_INT));
-            return new MethodHandle[] { split, mesh, trap };
+            MethodHandle far = linker.downcallHandle(library.findOrThrow("metalrt_blood_far_faces"), FunctionDescriptor.of(JAVA_LONG,
+                    ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG), Linker.Option.critical(true));
+            return new MethodHandle[] { split, mesh, trap, far };
         } catch (Throwable e) {
             fail("could not load: " + e.getMessage());
             return null;
@@ -68,12 +76,13 @@ final class Blood {
     }
 
     static boolean active() {
-        return REQUESTED && failure == null;
+        // TRAP is null, and failure set, when the library did not load
+        return (FORCED || Config.on("blood")) && failure == null && Lib.TRAP != null;
     }
 
     static String describe() {
-        if (failure != null) return "rust (" + failure + ")";
-        return REQUESTED ? "blood (cube meshing, quad split; lamps in rust)" : "rust";
+        if (active()) return "blood (cube meshing, far faces, quad split; lamps in rust)";
+        return failure == null ? "rust" : "rust (" + failure + ")";
     }
 
     private static synchronized void fail(String why) {
@@ -88,7 +97,7 @@ final class Blood {
 
     /** As the call just made reports it, on the same thread. False, and Blood is off, if it trapped. */
     private static boolean ran() throws Throwable {
-        int code = (int) TRAP.invokeExact();
+        int code = (int) Lib.TRAP.invokeExact();
         if (code != 0) fail("trap " + code);
         return code == 0;
     }
@@ -96,9 +105,21 @@ final class Blood {
     /** As Native.splitQuads; -1 if it failed, and the outputs are then not to be used. */
     static long splitQuads(int[] interleaved, int quads, int[] positions, int[] data) {
         try {
-            long counts = (long) SPLIT.invokeExact(of(interleaved), quads * 14L, of(positions), (long) positions.length,
+            long counts = (long) Lib.SPLIT.invokeExact(of(interleaved), quads * 14L, of(positions), (long) positions.length,
                     of(data), (long) data.length);
             return ran() ? counts : -1;
+        } catch (Throwable e) {
+            fail(e.toString());
+            return -1;
+        }
+    }
+
+    /** As FarScene.faces; -1 if it failed. */
+    static int farFaces(int[] columns, int[] units, int[] out) {
+        try {
+            long quads = (long) Lib.FAR.invokeExact(of(columns), (long) columns.length, of(units), (long) units.length,
+                    of(out), (long) out.length);
+            return ran() ? (int) quads : -1;
         } catch (Throwable e) {
             fail(e.toString());
             return -1;
@@ -109,7 +130,7 @@ final class Blood {
     static long meshCubes(int[] cells, int[] cubes, int[] java, int[] javaCells, int javaQuads, int[] units,
             boolean darkCulls, int[] out) {
         try {
-            long result = (long) MESH.invokeExact(of(cells), (long) cells.length, of(cubes), (long) cubes.length,
+            long result = (long) Lib.MESH.invokeExact(of(cells), (long) cells.length, of(cubes), (long) cubes.length,
                     of(java), javaQuads * 14L, of(javaCells), (long) javaQuads, of(units), (long) units.length,
                     darkCulls ? 1 : 0, of(out), (long) out.length);
             return ran() ? result : -1;
