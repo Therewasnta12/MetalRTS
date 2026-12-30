@@ -1144,13 +1144,6 @@ extern "C" JNIEXPORT jlong JNICALL JNI(memoryBytes)(JNIEnv *, jclass) {
     return (jlong)info.phys_footprint;
 }
 
-extern "C" JNIEXPORT jint JNICALL JNI(memoryPressure)(JNIEnv *, jclass) {
-    int level = 1;
-    size_t size = sizeof(level);
-    sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nullptr, 0);
-    return level;
-}
-
 // "name median p95 p99 samples" per line, then clears.
 extern "C" JNIEXPORT jstring JNICALL JNI(profile)(JNIEnv *env, jclass) {
     std::lock_guard<std::mutex> lock(gSampleLock);

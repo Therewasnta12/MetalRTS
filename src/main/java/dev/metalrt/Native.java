@@ -50,8 +50,6 @@ final class Native {
     /** Memory footprint of the whole game process, as Activity Monitor shows it. */
     static native long memoryBytes();
 
-    /** macOS memory pressure: 1 normal, 2 warning, 4 critical. */
-    static native int memoryPressure();
 
     /** A pipeline for MetalRender's opaque terrain that also notes each pixel's vanilla light; 0 if it cannot be built. */
     static native long terrainPipeline(long colorTexture, String source);

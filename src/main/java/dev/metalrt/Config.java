@@ -32,18 +32,10 @@ final class Config {
     /** What automatic quality may lower, and how far at its strongest. It never touches anything else. */
     private static final Map<String, Integer> FLOORS = Map.of("cloudQuality", 0, "fogQuality", 0, "rays", 1,
             "lightBounces", 1, "shadowQuality", 0, "precipQuality", 0);
-    /** Adaptive mode may lower these as well. */
-    private static final Map<String, Integer> ADAPTIVE_FLOORS = Map.of("reflQuality", 0, "denoise", 2, "lampLimit", 16,
-            "lampShadows", 1, "fluidQuality", 0, "cloudRes", 0);
-    /** Held on in adaptive mode: water physics, weather, water impacts, sky, clouds. Only Emergency Mode stops them. */
-    static final Set<String> PRIMARY = Set.of("fluids", "waterImpact", "waterSplash", "waterRipples", "rain", "snow",
-            "snowCover", "wet", "lightning", "windFx", "atmosphere", "clouds", "emAuto");
-    /** CPU or memory is strained; sampled once a second. */
-    static boolean stressed;
-    /** Coarser rays, the last step: kept until the load has clearly gone, or it would flip every second. */
-    static boolean coarse;
-    /** Frame time the game's own cap forces, which must not look like slowness. */
-    static float capMillis;
+    /** What Recommended settings may switch off, with its GPU cost. Water, weather, sky and clouds are never offered. */
+    private static final Map<String, String> ADVISABLE = Map.of("reflections", "very high",
+            "leafGaps", "medium", "fogShafts", "medium", "fog", "medium", "cloudShadows", "low", "softShadows", "low",
+            "lavaHaze", "low", "bloom", "low");
     /** 0 leaves everything as chosen, 1 is the cheapest automatic quality goes. */
     static float relief;
     private static String section;
@@ -90,8 +82,6 @@ final class Config {
         toggle("autoScale", "Lower ray resolution in large windows", true, "Above about 1440p, trace one step coarser. Softer effects, faster fullscreen.");
         toggle("frameGen", "Frame interpolation", false,
                 "Shows an in-between frame before each real one, only while the game is below half the screen's refresh rate (30 FPS at 60 Hz). Syncs to the display while it runs; adds a little delay.");
-        toggle("adaptive", "Adaptive mode", false,
-                "Lowers quality when CPU, GPU or memory are strained; water, weather, sky and clouds stay on. Off: you control everything.");
         toggle("autoQuality", "Automatic quality", false, "Lowers clouds, fog, rays and bounces to hold the frame rate. Never turns anything on.");
         slider("targetFps", "Frame rate to hold", 30, 120, 60, " fps", "Used by Automatic quality.");
         toggle("mfxDenoise", "MetalFX denoiser", false,
@@ -306,13 +296,8 @@ final class Config {
         return Math.max(s.min() + 1, net.minecraft.client.Minecraft.getInstance().options.getEffectiveRenderDistance());
     }
 
-    static boolean adaptive() {
-        return VALUES.get("adaptive") != 0;
-    }
-
     /** The value on the settings screen: an edit, else the preset's, else the player's own. */
     static int chosen(String key) {
-        if (adaptive() && PRIMARY.contains(key)) return 1;
         // the near terrain MetalRender draws is the game's render distance; the stored value is kept for switching back
         if (key.equals("distance") && VALUES.get("distanceSync") != 0)
             return net.minecraft.client.Minecraft.getInstance().options.getEffectiveRenderDistance();
@@ -326,11 +311,7 @@ final class Config {
     /** The value to render with: the chosen one, or less while automatic quality is easing the load. */
     static int get(String key) {
         int v = chosen(key);
-        if (adaptive() && coarse && key.equals("renderScale")) return Math.max(v, 2); // higher is cheaper here
-        // Custom (4) and MetalFX (2) sit above costlier levels: stepping down through those would raise the load
-        if (relief > 0 && adaptive() && key.equals("reflQuality") && v == 2) return v;
-        if (relief > 0 && adaptive() && key.equals("fluidQuality") && v == 4) v = 2;
-        Integer floor = relief > 0 ? FLOORS.getOrDefault(key, adaptive() ? ADAPTIVE_FLOORS.get(key) : null) : null;
+        Integer floor = relief > 0 ? FLOORS.get(key) : null;
         return floor == null || v <= floor ? v : Math.round(v + (floor - v) * relief);
     }
 
@@ -350,32 +331,55 @@ final class Config {
     }
 
     static void set(String key, int value) {
-        if (adaptive() && PRIMARY.contains(key)) return;
         if (key.equals("distance")) VALUES.put("distanceSync", 0);
         if (key.equals("preset")) {
             if (value != VALUES.put(key, value)) EDITS.clear();
-        } else if (VALUES.get("preset") != 0 && PRESETS.get(VALUES.get("preset")).containsKey(key)) {
+        } else if (VALUES.get("preset") != 0 && (EDITS.containsKey(key) || PRESETS.get(VALUES.get("preset")).containsKey(key))) {
             EDITS.put(key, value);
         } else VALUES.put(key, value);
     }
 
+    /** The settings the on-device model is asked about: what the recommended preset leaves on. */
+    static Map<String, String> advisable() {
+        Map<String, String> on = new LinkedHashMap<>();
+        for (Setting s : SETTINGS) {
+            String cost = ADVISABLE.get(s.key());
+            if (cost != null && PRESETS.get(suitedPreset).getOrDefault(s.key(), VALUES.get(s.key())) != 0) on.put(s.key(), cost);
+        }
+        return on;
+    }
+
+    static String suitedPresetName() {
+        return SETTINGS.stream().filter(s -> s.key().equals("preset")).findFirst().orElseThrow().names()[suitedPreset];
+    }
+
+    /** The preset for this chip and memory, with these switched off on top. Returns the labels switched off. */
+    static List<String> recommend(List<String> off) {
+        VALUES.put("preset", suitedPreset);
+        EDITS.clear();
+        List<String> labels = new ArrayList<>();
+        for (Setting s : SETTINGS) {
+            if (!off.contains(s.key()) || !advisable().containsKey(s.key())) continue;
+            EDITS.put(s.key(), 0);
+            labels.add(s.label());
+        }
+        return labels;
+    }
+
     /** Frame rate governor: slow to react, slower to give quality back, so it does not swing. */
     static void govern(float frameMillis, float gpuMillis, float seconds) {
-        if (!adaptive() && !on("autoQuality")) {
+        if (!on("autoQuality")) {
             relief = 0;
-            coarse = false;
             return;
         }
         float budget = budgetMillis();
-        if (frameMillis > budget * 1.08f || adaptive() && stressed) relief = Math.min(1, relief + seconds * 0.2f);
+        if (frameMillis > budget * 1.08f) relief = Math.min(1, relief + seconds * 0.2f);
         // with VSync a frame never gets shorter than the budget, so room to spare shows only in the GPU time
         else if (frameMillis < budget * 1.03f && gpuMillis < budget * 0.6f) relief = Math.max(0, relief - seconds * 0.05f);
-        coarse = relief >= 1 || coarse && relief >= 0.5f;
     }
 
     static float budgetMillis() {
-        float target = 1000f / get("targetFps");
-        return adaptive() ? Math.max(target, capMillis) : target;
+        return 1000f / get("targetFps");
     }
 
     private static Path file() {

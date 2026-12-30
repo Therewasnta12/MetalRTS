@@ -70,7 +70,7 @@ final class GlassMenu {
         }
     }
 
-    /** Clicks since the last call: "key=value", "emergency" or "done". */
+    /** Clicks since the last call: "key=value", "recommend=key,key", "emergency" or "done". */
     static String[] poll() {
         try {
             poll.invokeExact(EVENTS, EVENTS.byteSize());
@@ -110,6 +110,15 @@ final class GlassMenu {
         state.addProperty("emergency", emergency);
         state.addProperty("ask", ask);
         state.add("settings", settings);
+        state.addProperty("preset", Config.suitedPresetName());
+        JsonArray advisable = new JsonArray();
+        Config.advisable().forEach((key, cost) -> {
+            JsonObject json = new JsonObject();
+            json.addProperty("key", key);
+            json.addProperty("cost", cost);
+            advisable.add(json);
+        });
+        state.add("advisable", advisable);
         return state.toString();
     }
 }

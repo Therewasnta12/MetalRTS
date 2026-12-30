@@ -2,6 +2,7 @@
 // The settings menu as a Liquid Glass view inside the game window. Java drives it through the four C functions at the end.
 // In-process, macOS gives system controls the look of Java's SDK. Never call exit() here: it would end the game.
 import AppKit
+import FoundationModels
 import SwiftUI
 
 struct Setting: Decodable, Identifiable {
@@ -11,15 +12,39 @@ struct Setting: Decodable, Identifiable {
     var id: String { key }
 }
 
+struct Candidate: Decodable { let key, cost: String }
+
 struct Snapshot: Decodable {
     let emergency: String
     let ask: Bool
     let settings: [Setting]
+    let preset: String
+    let advisable: [Candidate]
+}
+
+/// Asks Apple's on-device model what to switch off. The schema only lets it answer with keys from the list.
+func advise(preset: String, candidates: [Candidate], labels: [String: String]) async throws -> [String] {
+    if candidates.isEmpty { return [] }
+    var size = 0
+    sysctlbyname("machdep.cpu.brand_string", nil, &size, nil, 0)
+    var chip = [CChar](repeating: 0, count: max(size, 1))
+    sysctlbyname("machdep.cpu.brand_string", &chip, &size, nil, 0)
+    let gb = ProcessInfo.processInfo.physicalMemory >> 30
+    let list = candidates.map { "\($0.key): \(labels[$0.key] ?? $0.key), GPU cost \($0.cost)" }.joined(separator: "\n")
+    let key = DynamicGenerationSchema(name: "Key", anyOf: candidates.map(\.key))
+    let schema = try GenerationSchema(root: DynamicGenerationSchema(arrayOf: key, maximumElements: 3), dependencies: [])
+    let session = LanguageModelSession(instructions: "You tune a Minecraft ray tracing mod for frame rate. Pick the effects to switch off: costly ones first, more on a weaker Mac. Pick none if the Mac is strong.")
+    let answer = try await session.respond(to: "Mac: \(String(cString: chip)), \(gb) GB memory. Preset: \(preset).\nEffects that are on:\n\(list)",
+                                           schema: schema, options: GenerationOptions(sampling: .greedy))
+    return Array(Set(try answer.content.value([String].self))).sorted()
 }
 
 @Observable final class Model {
     var emergency = "OFF"
-    var ask = false  // only the adaptive or manual question
+    var ask = false  // only the recommended or manual question
+    var preset = ""
+    var advisable: [Candidate] = []
+    var thinking = false  // the on-device model is answering
     var settings: [Setting] = []
     var values: [String: Int] = [:]
     var section = "General"
@@ -43,6 +68,8 @@ struct Snapshot: Decodable {
         guard let new = try? JSONDecoder().decode(Snapshot.self, from: Data(json.utf8)) else { return false }
         emergency = new.emergency
         ask = new.ask
+        preset = new.preset
+        advisable = new.advisable
         settings = new.settings
         values = Dictionary(uniqueKeysWithValues: new.settings.map { ($0.key, $0.value) })
         return true
@@ -55,6 +82,27 @@ struct Snapshot: Decodable {
     }
 
     func send(_ line: String) { events.append(line) }
+
+    /// Sends "recommend=..." then "done"; "?" when the model fails or takes over 15 s, so the preset still applies.
+    @MainActor func recommend() {
+        thinking = true
+        let labels = Dictionary(uniqueKeysWithValues: settings.map { ($0.key, $0.label) })
+        let finish: @MainActor (String) -> Void = { [self] off in
+            if !thinking { return }
+            thinking = false
+            send("recommend=\(off)")
+            send("done")
+        }
+        let work = Task { @MainActor in
+            do { finish(try await advise(preset: preset, candidates: advisable, labels: labels).joined(separator: ",")) }
+            catch { finish("?") }
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(15))
+            work.cancel()
+            finish("?")
+        }
+    }
 }
 
 /// A glass button whose glass reshapes into its menu and back.
@@ -140,19 +188,24 @@ struct Row: View {
 }
 
 struct ModeChooser: View {
-    let choose: (Int) -> Void
+    let model: Model
+    let done: () -> Void
 
     var body: some View {
         VStack(spacing: 16) {
             Text("How should MetalRTS run?").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-            Text("Adaptive lowers quality when your Mac is strained and keeps water, weather, sky and clouds on. Manual leaves every setting to you.")
+            Text("Recommended picks the preset for your Mac's chip and memory, then asks Apple's on-device model what to turn off. Manual leaves your settings as they are.")
                 .foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-            GlassEffectContainer(spacing: 4) {
-                HStack(spacing: 12) {
-                    Button { choose(1) } label: { Text("Adaptive").frame(maxWidth: .infinity) }.buttonStyle(.glassProminent)
-                    Button { choose(0) } label: { Text("Manual").frame(maxWidth: .infinity) }.buttonStyle(.glass)
+            if model.thinking {
+                ProgressView("Asking the on-device model…")
+            } else {
+                GlassEffectContainer(spacing: 4) {
+                    HStack(spacing: 12) {
+                        Button { model.recommend() } label: { Text("Recommended").frame(maxWidth: .infinity) }.buttonStyle(.glassProminent)
+                        Button(action: done) { Text("Manual").frame(maxWidth: .infinity) }.buttonStyle(.glass)
+                    }
+                    .controlSize(.extraLarge)
                 }
-                .controlSize(.extraLarge)
             }
         }
         .padding(24).frame(maxWidth: 440)
@@ -180,7 +233,7 @@ struct SettingsView: View {
         GeometryReader { g in
             Group {
                 if model.ask {
-                    ModeChooser { model.set("adaptive", $0); done() }.frame(maxWidth: min(g.size.width - 40, 440))
+                    ModeChooser(model: model, done: done).frame(maxWidth: min(g.size.width - 40, 440))
                 } else {
                     menu.frame(width: min(g.size.width - 40, 760), height: min(g.size.height - 40, 520))
                 }
