@@ -631,7 +631,7 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         put(Math.floorMod(mesher.originX, 512), Math.floorMod(mesher.originZ, 512),
                 (System.currentTimeMillis() % 3_600_000) / 1000f, Math.min(mesher.reach, 128));
         put(Config.pct("waves"), Config.pct("caustics"), Config.pct("godrays"), Config.pct("sss"));
-        put(Config.pct("emissiveBloom"), Config.pct("waveHeight"),
+        put(Config.pct("emissiveBloom"), Config.pct("waveHeight") * 1.75f,  // 100% on the slider read as nearly flat
                 soft ? new int[] {1, 4, 8}[Config.get("shadowQuality")] : 1, 0);
         putWater(level, eyeX, eyeZ);
         // the same matrix without this frame's jitter, for motion vectors
@@ -652,7 +652,7 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
                 probe.getValue(EnvironmentAttributes.SKY_LIGHT_FACTOR, ctx.partialTick()));
         put(probe.getValue(EnvironmentAttributes.BLOCK_LIGHT_TINT, ctx.partialTick()), 1);
         put(probe.getValue(EnvironmentAttributes.AMBIENT_LIGHT_COLOR, ctx.partialTick()), 1);
-        put(Config.get("restLight"), Config.get("glassRefl"), Config.pct("waterDepth"), Config.get("reflDenoise"));
+        put(Config.get("restLight"), Config.get("glassRefl"), Config.pct("waterDepth") * 8, Config.get("reflDenoise"));
         put(Config.on("mfxDenoise") ? 1 : 0, recorded ? 1 : 0, Config.on("lightFalloff") ? 1 : 0,
                 level.dimensionType().hasSkyLight() ? 1 : 0);
         prevCleanViewProj.set(cleanViewProj);
