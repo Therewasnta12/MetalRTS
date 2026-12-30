@@ -28,7 +28,7 @@ public class BloodGameTest implements FabricClientGameTest {
                     "setblock 0 141 8 minecraft:glowstone", "setblock -3 141 7 minecraft:ice", "tp @a 0 146 0 0 28" })
                 server.runCommand(c);
             context.waitTicks(200);
-            context.takeScreenshot("view-" + (Blood.REQUESTED ? "blood" : "rust"));
+            context.takeScreenshot("view-" + (Blood.active() ? "blood" : "rust"));
             server.runCommand("tp @a 0 110 0 0 25");
             context.waitTicks(100);
             context.runOnClient(mc -> Native.profile());
