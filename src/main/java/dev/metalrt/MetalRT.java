@@ -233,6 +233,7 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
             }
             if (mc.gui.screen() == null) applyPack(mc);
             watch(mc);
+            if (Native.PROFILE) logProfile(mc);
             if (!emergency()) released = false;
             if (!isActive()) {
                 mesher.tick(null, null);
@@ -249,6 +250,20 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
                 if (Config.get("farRt") == 0 && mc.gui.screen() == null && FarTerrain.available()) askFarTerrain(mc);
             }
         });
+    }
+
+    private long nextReport;
+
+    /** METALRT_PROFILE=1 while playing: every 5 s, what the frame rate is and where MetalRT's time went. */
+    private void logProfile(Minecraft mc) {
+        long now = System.nanoTime();
+        // game tests take these samples themselves
+        if (now < nextReport || mc.level == null || !Native.ready() || System.getProperty("fabric.client.gametest") != null) return;
+        nextReport = now + 5_000_000_000L;
+        var window = mc.getWindow();
+        LOG.info("PROFILE rt={} fps={} gpu={}% window={}x{} renderDistance={} vsync={} maxFps={}\n{}", isActive(), mc.getFps(),
+                Native.gpuLoad(), window.getWidth(), window.getHeight(), mc.options.getEffectiveRenderDistance(),
+                mc.options.enableVsync().get(), mc.options.framerateLimit().get(), Native.profile());
     }
 
     /** The settings switch adds or removes the built-in pack; Minecraft reloads textures only when it changed. */
