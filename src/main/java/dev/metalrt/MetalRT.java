@@ -30,6 +30,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.lang.management.ManagementFactory;
+import java.util.List;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
@@ -79,25 +80,32 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         return IDLE[(int) (System.nanoTime() / 10_000_000_000L % IDLE.length + IDLE.length) % IDLE.length];
     }
 
-    /** Asked on every join; closing it counts as manual. */
+    /** Asked on every join; Manual, or closing it, changes nothing. */
     private static void askMode(Minecraft mc) {
-        Config.set("adaptive", 0);
-        Config.relief = 0;
-        Config.coarse = false;
         mc.gui.setScreen(new SettingsScreen(null, true));
     }
 
-    /** The same question without Liquid Glass. */
+    /** The same question without Liquid Glass, and so without the on-device model. */
     static ConfirmScreen plainModeQuestion() {
         return new ConfirmScreen(yes -> {
-            Config.set("adaptive", yes ? 1 : 0);
+            if (yes) recommend(List.of("?"));
             Config.save();
             Minecraft.getInstance().gui.setScreen(null);
         }, Component.literal("How should MetalRTS run?"), Component.literal(
-                "Adaptive: watches CPU, GPU and memory and lowers quality to keep performance. Water physics, weather,\n"
-                        + "water impacts, sky and clouds stay on unless your Mac is about to give up.\n"
-                        + "Manual: you control every setting."),
-                Component.literal("Adaptive"), Component.literal("Manual"));
+                "Recommended: the preset for your Mac's chip and memory.\nManual: you control every setting."),
+                Component.literal("Recommended"), Component.literal("Manual"));
+    }
+
+    /** Applies the recommended settings and says what happened; "?" in the list means the model gave no answer. */
+    static void recommend(List<String> off) {
+        List<String> labels = Config.recommend(off);
+        String text = "MetalRT: " + Config.suitedPresetName() + " preset for this Mac. " + (off.contains("?")
+                ? "The on-device model gave no advice."
+                : labels.isEmpty() ? "Apple's on-device model kept everything on."
+                : "Turned off on Apple's on-device model's advice: " + String.join(", ", labels) + ".");
+        LOG.info(text);
+        var player = Minecraft.getInstance().player;
+        if (player != null) player.sendSystemMessage(Component.literal(text));
     }
 
     static boolean emergency() {
@@ -114,17 +122,14 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
     /** Once a second: feed the automatic trigger with what the machine is doing. */
     private void watch(Minecraft mc) {
         if (!Config.on("emAuto")) AUTO.reset();
-        if (!Config.adaptive()) Config.stressed = false;
         long now = System.nanoTime();
         var limiter = mc.getFramerateLimitTracker();
-        Config.capMillis = 1000f / Math.max(limiter.getFramerateLimit(), 1);
         // menus, throttling and world loading say nothing about the load of playing
         if (mc.level != sampledLevel) settleUntil = now + 15_000_000_000L;
         sampledLevel = mc.level;
         if (!Config.on("emAuto") || !Config.on("enabled") || Config.on("emergency") || failed || mc.level == null
                 || mc.gui.screen() != null || mc.isPaused() || !mc.isWindowActive() || now < settleUntil
                 || limiter.getThrottleReason() != FramerateLimitTracker.FramerateThrottleReason.NONE) {
-            Config.stressed = false;
             sampleStart = now;
             frames = 0;
             return;
@@ -140,11 +145,8 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         double cpu = ManagementFactory.getOperatingSystemMXBean() instanceof OperatingSystemMXBean os
                 ? os.getCpuLoad() * 100 : -1;
         double gb = Native.memoryBytes() / (double) (1L << 30);
-        int pressure = Native.memoryPressure();
-        Config.stressed = cpu >= 90 || gpu >= 98 && frameMs > Config.budgetMillis() * 1.1 || pressure >= 2;
-        // adaptive gives up on effects only once everything else is as cheap as it goes, or memory is critical
-        boolean overload = Config.adaptive() ? frameMs > slow && Config.relief >= 1 || pressure >= 4 : frameMs > slow;
-        boolean calm = frameMs < slow * 0.75 && !(Config.adaptive() && pressure >= 4);
+        boolean overload = frameMs > slow;
+        boolean calm = frameMs < slow * 0.75;
         boolean was = AUTO.engaged;
         // only what the player feels counts: a GPU at 100% that keeps up is doing its job
         AUTO.step(seconds, overload, calm, Config.get("emSustain"), Config.get("emRecover"));
@@ -186,8 +188,7 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
             lines.addToGroup(group, "MetalRT: " + (failed ? idleMessage() + " (disabled, see log)"
                     : Config.on("emergency") ? idleMessage() + " (Emergency Mode, manual)"
                     : AUTO.engaged ? idleMessage() + " (Emergency Mode, auto: " + autoReason + ")" : !isActive() ? idleMessage()
-                    : String.format(java.util.Locale.ROOT, "%.1f ms GPU, %s", Native.gpuMillis(),
-                            Config.adaptive() ? "adaptive" : "manual")));
+                    : String.format(java.util.Locale.ROOT, "%.1f ms GPU", Native.gpuMillis())));
             if (!isActive()) return;
             lines.addToGroup(group, "Metal 4 ray tracing, "
                     + "1/" + rayDivisor() + " ray resolution");

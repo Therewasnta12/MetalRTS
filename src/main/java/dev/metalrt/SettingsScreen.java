@@ -24,7 +24,7 @@ final class SettingsScreen extends Screen {
     private boolean glass;
     private String emergency;
 
-    /** Only the adaptive or manual question, not the whole menu. */
+    /** Only the recommended or manual question, not the whole menu. */
     private final boolean ask;
 
     SettingsScreen(Screen parent) {
@@ -83,11 +83,14 @@ final class SettingsScreen extends Screen {
             return false;
         }
         String[] pair = event.split("=");
+        if (pair[0].equals("recommend")) { // "recommend=key,key", possibly with nothing after the =
+            MetalRT.recommend(pair.length == 2 ? List.of(pair[1].split(",")) : List.of());
+            return true;
+        }
         if (pair.length != 2) return false;
         Config.set(pair[0], Integer.parseInt(pair[1]));
         // a preset moves many other values
-        return pair[0].equals("preset") || pair[0].equals("adaptive")
-                || Config.adaptive() && Config.PRIMARY.contains(pair[0]);
+        return pair[0].equals("preset");
     }
 
     /** Whether the menu is drawn here because the glass one could not load. */
