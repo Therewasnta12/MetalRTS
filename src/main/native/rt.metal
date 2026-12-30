@@ -2247,7 +2247,16 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
                 c += dot(day, float3(0.3333)) * rings(p.xz + u.p6.xy, u.p6.z, k.fall.x).z * 0.25 * wet * (1 - dist / 20);
         }
         // exclusive lighting: this pixel is terrain we saw being drawn, so take vanilla's light out and put ours in
-        uint key = u.p13.y > 0.5 && !waterPx && tag < 3.5 ? record[id.y * out.get_width() + id.x] : 0;
+        // A fall is no waterPx, and writes no depth: the record and depth here are the wall's behind it. Relighting
+        // the blended colour by that wall's light makes a fall in the dark glow, up to three times as bright.
+        bool fall = false;
+        if (!waterPx && tag > 1.5 && tag < 2.5 && abs(nearGeom.y) < 1) {
+            float3 face = normalize(nearGeom.xyz);
+            float3 sample_ = normalize(unproject(u, (float2(bestAt) + 0.5) / half_, 0.5)) * nearGeom.w;
+            float t = dot(face, sample_) / min(dot(face, ray_), -0.02);
+            fall = t > 0 && (dist < 0 || t < dist - 0.05);
+        }
+        uint key = u.p13.y > 0.5 && !waterPx && !fall && tag < 3.5 ? record[id.y * out.get_width() + id.x] : 0;
         bool exact = key != 0 && abs(int(key >> 16) - int(as_type<uint>(d) >> 16)) <= 1;
         float3 vanilla = c;
         if (exact) {
