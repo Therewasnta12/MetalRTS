@@ -28,7 +28,7 @@ final class Blood {
     static final boolean VERIFY = Boolean.getBoolean("metalrt.backend.verify");
     private static volatile String failure;
     // static final, so the JIT can inline the calls as it would any constant handle
-    private static final MethodHandle SPLIT, MESH, TRAP;
+    private static final MethodHandle SPLIT, MESH, FAR, TRAP;
 
     static {
         if (!REQUESTED && !NAME.equals("rust")) {
@@ -39,12 +39,13 @@ final class Blood {
         SPLIT = handles == null ? null : handles[0];
         MESH = handles == null ? null : handles[1];
         TRAP = handles == null ? null : handles[2];
+        FAR = handles == null ? null : handles[3];
     }
 
     private Blood() {
     }
 
-    /** The split, mesh and trap calls, or null after reporting why not. */
+    /** The split, mesh, trap and far calls, or null after reporting why not. */
     private static MethodHandle[] load(String resource) {
         try (InputStream in = Blood.class.getResourceAsStream(resource)) {
             if (in == null) throw new IllegalStateException("not in the jar; build with -Pmetalrt.blood");
@@ -60,7 +61,9 @@ final class Blood {
                     ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG,
                     JAVA_INT, ADDRESS, JAVA_LONG), Linker.Option.critical(true));
             MethodHandle trap = linker.downcallHandle(library.findOrThrow("blood_last_trap_code"), FunctionDescriptor.of(JAVA_INT));
-            return new MethodHandle[] { split, mesh, trap };
+            MethodHandle far = linker.downcallHandle(library.findOrThrow("metalrt_blood_far_faces"), FunctionDescriptor.of(JAVA_LONG,
+                    ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG), Linker.Option.critical(true));
+            return new MethodHandle[] { split, mesh, trap, far };
         } catch (Throwable e) {
             fail("could not load: " + e.getMessage());
             return null;
@@ -73,7 +76,7 @@ final class Blood {
 
     static String describe() {
         if (failure != null) return "rust (" + failure + ")";
-        return REQUESTED ? "blood (cube meshing, quad split; lamps in rust)" : "rust";
+        return REQUESTED ? "blood (cube meshing, far faces, quad split; lamps in rust)" : "rust";
     }
 
     private static synchronized void fail(String why) {
@@ -99,6 +102,18 @@ final class Blood {
             long counts = (long) SPLIT.invokeExact(of(interleaved), quads * 14L, of(positions), (long) positions.length,
                     of(data), (long) data.length);
             return ran() ? counts : -1;
+        } catch (Throwable e) {
+            fail(e.toString());
+            return -1;
+        }
+    }
+
+    /** As FarScene.faces; -1 if it failed. */
+    static int farFaces(int[] columns, int[] units, int[] out) {
+        try {
+            long quads = (long) FAR.invokeExact(of(columns), (long) columns.length, of(units), (long) units.length,
+                    of(out), (long) out.length);
+            return ran() ? (int) quads : -1;
         } catch (Throwable e) {
             fail(e.toString());
             return -1;

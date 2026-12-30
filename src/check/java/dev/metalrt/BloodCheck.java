@@ -27,6 +27,8 @@ public final class BloodCheck {
         System.out.println("ok   quad split matches Rust, 3000 inputs");
         for (int run = 0; run < 600; run++) same(section(random, run % 6));
         System.out.println("ok   cube meshing matches Java, 600 sections (empty, solid, checkerboard, terrain, noise, one block)");
+        for (int run = 0; run < 600; run++) far(random, run == 0 ? 1 : 1 + random.nextInt(32));
+        System.out.println("ok   far tile faces match Java, 600 tiles");
         try (var pool = Executors.newFixedThreadPool(8)) {
             var done = new java.util.ArrayList<Future<?>>();
             for (int t = 0; t < 8; t++) {
@@ -52,6 +54,27 @@ public final class BloodCheck {
         int[] p = new int[quads * 12], d = new int[quads * 2], bp = new int[quads * 12], bd = new int[quads * 2];
         check(Native.splitQuads(interleaved, quads, p, d) == Blood.splitQuads(interleaved, quads, bp, bd), "split counts");
         check(Arrays.equals(p, bp) && Arrays.equals(d, bd), "split arrays");
+    }
+
+    private static void far(Random random, int n) {
+        int width = 1 << random.nextInt(5);
+        int[] columns = new int[n * n * FarScene.COLUMN], units = new int[n + 1];
+        for (int i = 0; i <= n; i++) units[i] = Float.floatToRawIntBits(i * width);
+        for (int at = 0; at < columns.length; at += FarScene.COLUMN) {
+            // heights around zero, so both signs are compared, with ties and columns without data
+            float top = random.nextInt(8) == 0 ? Integer.MIN_VALUE : random.nextInt(13) - 6;
+            boolean water = random.nextInt(4) == 0;
+            float y = top - (water ? 0.11f : 0);
+            columns[at] = Float.floatToRawIntBits(top);
+            columns[at + 1] = Float.floatToRawIntBits(y);
+            columns[at + 2] = Float.floatToRawIntBits(y - 24);
+            columns[at + 3] = random.nextInt();
+            columns[at + 4] = random.nextInt(1 << 24) | (water ? 1 << 24 : 0);
+            columns[at + 5] = top == Integer.MIN_VALUE ? 0 : random.nextInt(2);
+        }
+        int[] want = new int[n * n * 5 * 14], got = new int[want.length];
+        check(FarScene.faces(columns, units, want) == Blood.farFaces(columns, units, got), "far quad count");
+        check(Arrays.equals(want, got), "far quads");
     }
 
     private static void same(Section s) {
