@@ -413,6 +413,11 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         }
     }
 
+    /** Profiling: how long the second present waited for a drawable. */
+    public static void acquiredSecond(long start) {
+        Native.timed("cpu.acquireSecond", start);
+    }
+
     public static int generatedFrames() {
         return instance == null ? 0 : instance.generated;
     }
