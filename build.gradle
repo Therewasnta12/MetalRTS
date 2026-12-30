@@ -3,8 +3,8 @@ plugins {
     id 'net.fabricmc.fabric-loom' version '1.19.7'
 }
 
-group = "dev.metalrt"
-version = "1.0.0+26.3"
+group = "dev.metalrts"
+version = "1.0.1+26.3"
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(25)
 
