@@ -35,7 +35,7 @@ struct Uniforms {
     float4 ambient;
     float4 p12;         // share of frames settled light rests, glass reflections, water absorption, reflections are averaged over frames
     float4 p13;         // x 1 = MetalFX denoises bounce and lamp light, y 1 = exclusive lighting, z 1 = realistic lamp falloff, w 1 = the dimension has sky light
-    float4 glassLo, glassHi;  // box around all the glass in the scene, mesh space
+    float4 glassLo, glassHi;  // box around all the glass in the scene, mesh space; glassHi.w 1 = sunKernel runs
 };
 
 // Sky, weather and camera effects; mirrors MetalRT.fillCine
@@ -1060,14 +1060,14 @@ static Surface surfaceAt(constant Uniforms& u, Scene s, constant Cine& k, textur
 // How much of the sun's disc is seen: several rays across it, all blocked is umbra, some blocked is penumbra.
 // steady: the same rays every frame and pixel, for a pass that has no noise filter behind it.
 static float sunSeen(constant Uniforms& u, Scene s, primitive_acceleration_structure entities, float3 from, float3 base,
-                     bool onBlock, bool foliage, bool distant, bool steady, thread uint& seed) {
+                     bool onBlock, bool foliage, bool distant, bool steady, thread uint& seed, bool one = false) {
     float3 sd = u.sunDir.xyz, side, up;
     sunBasis(sd, side, up);
     // p1.z 1 is the real sun: a disc 0.265 degrees in radius
     // far off a penumbra is under a pixel wide, so random rays only make it flash: fade to the one centre ray
     float spread = foliage ? 0 : u.p1.z * 0.00463 * saturate((64 - length(from - u.camOff.xyz)) / 32);
     float spin = steady ? 0 : rnd(seed) * 6.2831853;
-    int count = distant || spread == 0 ? 1 : int(u.p8.z);
+    int count = one || distant || spread == 0 ? 1 : int(u.p8.z);
     float lit = 0;
     int rays = count;
     for (int i = 0; i < rays; i++) {
@@ -1112,6 +1112,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
                         texture2d<float, access::read> hGeom [[texture(9)]],
                         constant Cine& cine [[buffer(8)]], texture2d<float, access::sample> skyMap [[texture(10)]],
                         texture2d<float, access::read> roof [[texture(11)]],
+                        texture2d<float, access::read> hRefl [[texture(12)]],
                         uint2 id [[thread_position_in_grid]]) {
     Scene s = {accel, quads, holes};
     Bound b = {u, s, entities, cells, lamps, cine, skyMap};
@@ -1141,6 +1142,8 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
     uint pixel = hash(id.x + hash(id.y));
     float2 shift = float2(pixel & 0xffff, pixel >> 16) / 65536.0;
     int samples = int(u.p0.y), bounces = int(u.p0.x), stride = samples;
+    bool settled = false;
+    float sunWas = -1;  // sun visibility here last frame, below 0 if unknown
     bool rest = false;  // this frame only geometry and sun are new here, the rest of the light is last frame's
     if (u.prevCamOff.w < 0.5 && u.p4.z > 0) {
         // where the picture has settled one ray keeps it so; the full count goes where it is new or noisy
@@ -1150,8 +1153,13 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
         if (clip.w > 0 && all(at_ > 0) && all(at_ < 1)) {
             uint2 q = uint2(at_ * size);
             float4 m = hMoments.read(q);
-            if (abs(hGeom.read(q).w - length(was)) < 0.03 * dist + 0.1 && m.x >= 12)
-                samples = max(m.z - m.y * m.y, 0.0) < 0.04 * m.y * m.y + 1e-3 || m.x >= 32 ? 1 : (samples + 1) / 2;
+            if (abs(hGeom.read(q).w - length(was)) < 0.03 * dist + 0.1) {
+                sunWas = hRefl.read(q).a;
+                if (m.x >= 12) {
+                    settled = max(m.z - m.y * m.y, 0.0) < 0.04 * m.y * m.y + 1e-3 || m.x >= 32;
+                    samples = settled ? 1 : (samples + 1) / 2;
+                }
+            }
             // whole 8x8 groups rest in turn, see reflectKernel
             rest = u.p13.x < 0.5 && u.prevCamOff.w < 0.1 && cine.bolt.w <= 0 && m.x >= 32 && abs(hGeom.read(q).w - length(was)) < 0.02 * dist + 0.05 && dot(normalize(hGeom.read(q).xyz), n) > 0.9
                 && fract(52.9829189 * fract(dot(float2(id / 8), float2(0.06711056, 0.00583715))) + u.camOff.w * 0.61803399) < u.p12.x;
@@ -1204,7 +1212,11 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
         if (!foliage && dot(n, sd) <= 0) sun = 0;
         else if (mode == 1) sun = shadowFromMap(u, smap, from - u.camOff.xyz, max(dot(n, sd), 0.2));
         else {
-            sun = sunSeen(u, s, entities, from, p + n * eps, surf.hit, foliage, distant, false, seed);
+            // fully lit or dark so far: one ray anywhere on the disc keeps watch. A surprise moves the history, which brings
+            // the full count back next frame; counting again right here would favour what was there and narrow penumbras.
+            // With sunKernel on this value only serves water and stained glass, where one is enough
+            bool one = u.glassHi.w > 0.5 || sunWas > 0.99 || (sunWas >= 0 && sunWas < 0.01);
+            sun = sunSeen(u, s, entities, from, p + n * eps, surf.hit, foliage, distant, false, seed, one);
         }
         // the shadow map only knows blocks
         if (mode == 1 && sun > 0 && hitsEntity(entities, p + n * eps + sd * (surf.hit ? 0.0 : 0.15), sd)) sun = 0;
@@ -1242,7 +1254,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
         rest = false;
     } else if (u.p11.x > 0 && !rest) {
         float seen;
-        lamp += lampLight(b, lo, ln, foliage && !entity, samples < stride ? 1 : int(u.p11.y), seed, seen, entity);
+        lamp += lampLight(b, lo, ln, foliage && !entity, settled || samples < stride ? 1 : int(u.p11.y), seed, seen, entity);
         lamp *= min(1.0, 4 / max(max3(lamp.x, lamp.y, lamp.z), 1e-4));
         // the game's picture has block light that passes through everything: where the source is hidden, take some
         // back, or fences and trapdoors cast no shadow. Exclusive lighting removes it properly.
@@ -1490,7 +1502,7 @@ static bool sharedSurface(constant Uniforms& u, texture2d<float, access::read> g
         }
     }
     float slope = dot(n, look);
-    if (dull || !same || slope > -0.01) return false;
+    if (!same || slope > -0.01) return false;
     float t = dot(n, first) / slope;
     // water and see-through ice sit in front of what the depth buffer saw; anything else must agree with it
     bool water = tag > 1.6 && tag < 2.5, ice = tag < 1.5 && tag > 1.2;
@@ -1498,6 +1510,7 @@ static bool sharedSurface(constant Uniforms& u, texture2d<float, access::read> g
     at = {};
     at.surf.hit = true;
     at.surf.water = water;
+    at.surf.emit = tag > 3.5;
     at.surf.metal = at.metal = water ? 0.02 : tag > 2.5 && tag < 3.5 ? 1 : tag < 1.5 ? tag - 1 : 0.04;
     at.n = n;
     at.v = look;
@@ -1519,11 +1532,11 @@ static uint2 tileAt(const device uint* tiles, uint i) { return uint2(tiles[i] & 
 struct GlassRects { uint count, pad[3]; float4 at[64]; };  // filled by glassOnScreen
 
 // Sun visibility on its own grid, finer than the other rays: nothing filters or stretches it, so edges stay crisp.
-// shortcut: the trace pass still casts its own sun rays for stained glass and as the coarse value; drop them if they cost
 kernel void sunKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration_structure accel [[buffer(1)]],
                       const device Quad* quads [[buffer(3)]], constant uint* holes [[buffer(12)]], primitive_acceleration_structure entities [[buffer(4)]],
                       constant Cine& cine [[buffer(8)]], depth2d<float, access::read> depthTex [[texture(0)]],
                       texture2d<float, access::read> roof [[texture(1)]], texture2d<float, access::write> out [[texture(2)]],
+                      texture2d<float, access::read> geom [[texture(3)]], texture2d<float, access::read> mat [[texture(4)]],
                       uint2 id [[thread_position_in_grid]]) {
     Scene s = {accel, quads, holes};
     float2 uv = (float2(id) + 0.5) / float2(out.get_width(), out.get_height());
@@ -1531,7 +1544,11 @@ kernel void sunKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration_
     float d = depthTex.read(uint2(c));
     float sun = 1;
     if (u.sunColor.w > 0.5 && !skipPixel(u, s, uv, d)) {
-        Surface at = surfaceAt(u, s, cine, roof, depthTex, c, d);
+        Surface at;
+        bool dull;
+        // roughness 1 may be foliage, which is lit in its own way and not marked as such
+        if (!sharedSurface(u, geom, mat, uv, length(unproject(u, uv, d)), at, dull) || at.rough > 0.99)
+            at = surfaceAt(u, s, cine, roof, depthTex, c, d);
         float3 base = at.p + at.n * at.eps, sd = u.sunDir.xyz;
         uint seed = 0;
         if (at.surf.hit && at.surf.emit > 0) sun = 1;
@@ -1965,8 +1982,9 @@ kernel void blurKernel(constant int& axis [[buffer(2)]],
     out.write(float4(c, 1), id);
 }
 
-// Two versions: the lean one is for tiles without water, lava or weather, whose code slows down every pixel it is compiled for.
-template <bool lean>
+// Three versions, because code slows down every pixel it is compiled for, used or not. plain: a tile without lava, glass,
+// wet ground or light shafts. lean: without water too.
+template <bool lean, bool plain>
 kernel void composite(constant Uniforms& u [[buffer(0)]],
                             texture2d<float, access::read> scene [[texture(0)]],
                             texture2d<float, access::sample> light [[texture(1)]],
@@ -2002,7 +2020,7 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
     float d = depthTex.read(id);
     float dist = isSky(d) ? -1 : length(unproject(u, uv, d));
     float2 half_ = float2(light.get_width(), light.get_height());
-    if (!lean && fluids.info.z > 0 && u.p5.w < 0.5) {  // hot air: is there lava a little below this pixel, and nearer than what it shows?
+    if (!plain && fluids.info.z > 0 && u.p5.w < 0.5) {  // hot air: is there lava a little below this pixel, and nearer than what it shows?
         float hot = 0;
         for (int i = 0; i < 5; i++) {
             float2 q = uv - float2(0, 0.012 + 0.024 * i);  // rows run upwards
@@ -2125,7 +2143,7 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
     if (u.skyLight.w > 0.5 && alike == 4) specLight = max(finite(specFull.read(id).rgb), 0.0);
     uint2 paneAt = uint2(clamp(uv * float2(ssize), float2(0), float2(ssize) - 1));
     float4 pane = mirrors ? specGeom.read(paneAt) : float4(0, 0, 0, -1);
-    bool glass = !lean && pane.w >= 0 && length_squared(pane.xyz) > 6.25;
+    bool glass = !plain && pane.w >= 0 && length_squared(pane.xyz) > 6.25;
     float3 c = src.rgb;
     // Glass writes no depth, so the light gathered here is that of the surface behind it: filter it on its way to the
     // eye. The game's own picture already has the glass blended in and is left alone.
@@ -2229,7 +2247,7 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
             float4 mg = specGeom.read(moved);
             if (mirrors && dist < 48 && mg.w >= 0 && abs(mg.w - dist) < 0.1 * dist + 0.2) specLight = spec.read(moved).rgb;
         }
-        if (!lean && (k.surf.x > 0 || k.surf.y > 0) && !waterPx && u.p5.w < 0.5 && tag < 3.5 && !(tag > 1.5 && tag < 2.5)) {
+        if (!plain && (k.surf.x > 0 || k.surf.y > 0) && !waterPx && u.p5.w < 0.5 && tag < 3.5 && !(tag > 1.5 && tag < 2.5)) {
             float3 rel = ray_ * dist, p = rel + u.camOff.xyz, n = normalize(nearGeom.xyz);
             float2 ground = groundAt(k, rel), at_ = p.xz + (p.y + u.info.z) * 0.7 + u.p6.xy;  // world height: the mesh origin moves
             bool mapped = max(abs(rel.x), abs(rel.z)) <= 60;
@@ -2276,7 +2294,7 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
             c = lampLit(c, mix(m.rgb * 0.9, albedo, saturate(0.5 + dot(c, float3(0.333)) * 3)), r.rgb * l.a);
         }
         float3 base = c;
-        bool glowing = isLava(nearGeom, nearMat);  // lava lights itself: no occlusion or sun shadow on it
+        bool glowing = !plain && isLava(nearGeom, nearMat);  // lava lights itself: no occlusion or sun shadow on it
         if (!exact && !glowing) c *= l.a;
         if (waterPx) c = toDisplay(toLinear(c) * hue);
         // water swallows red first: deep floors turn blue-green, shallows stay clear
@@ -2438,7 +2456,7 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
             }
         }
         // under water the raster picture is fogged, and there is nothing to redraw it with
-        if (!lean && fluids.info.w >= 0 && u.p5.w < 0.5 && isLava(nearGeom, nearMat)) {
+        if (!plain && fluids.info.w >= 0 && u.p5.w < 0.5 && isLava(nearGeom, nearMat)) {
             // lava may not be in the depth buffer: find this pixel's spot on its plane from the traced sample
             float3 face = normalize(nearGeom.xyz);
             float3 sample_ = normalize(unproject(u, (float2(bestAt) + 0.5) / half_, 0.5)) * nearGeom.w;
@@ -2470,7 +2488,7 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
         float strength = 1 - pow(1 - min(u.p1.w, 0.99), max3(u.sunColor.r, u.sunColor.g, u.sunColor.b));
         c *= 1 - far * strength * (1 - cloudy * u.sunColor.rgb / max(luma(u.sunColor.rgb), 1e-3));
     }
-    if (!lean && glass) {
+    if (glass) {
         float nv = saturate(dot(normalize(pane.xyz), -ray_));
         float3 E = min(envBRDF(float3(0.04), 0.02, nv) * u.p2.y, 1.0);
         c = toDisplay(toLinear(c) * (1 - E) + spec.read(paneAt).rgb * E);
@@ -2517,7 +2535,7 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
     }
     if (u.p2.w > 0) c += bloom.sample(sm, uv).rgb * u.p2.w * (k.sky.x > 0.5 ? saturate(1 - c) : float3(1));
     // light shafts: walk towards the sun and count how much open sky lies on the way
-    if (!lean && u.p7.z > 0 && u.sunColor.w > 0.5 && u.p5.w < 0.5 && !(k.fog.x > 0.5 && k.haze.x > 0.5)) {  // unless they are traced
+    if (!plain && u.p7.z > 0 && u.sunColor.w > 0.5 && u.p5.w < 0.5 && !(k.fog.x > 0.5 && k.haze.x > 0.5)) {  // unless they are traced
         float4 clip = u.viewProj * float4(u.sunDir.xyz, 0);
         if (clip.w > 0) {
             float2 sun = clip.xy / clip.w * 0.5 + 0.5;
@@ -2554,10 +2572,11 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
     if (view == 6) c = surface ? m.rgb : float3(0);
     out.write(float4(saturate(c), src.a), id);
 }
-template [[host_name("compositeKernel")]] kernel decltype(composite<false>) composite<false>;
-template [[host_name("compositeLeanKernel")]] kernel decltype(composite<true>) composite<true>;
+template [[host_name("compositeKernel")]] kernel decltype(composite<false, false>) composite<false, false>;
+template [[host_name("compositeWaterKernel")]] kernel decltype(composite<false, true>) composite<false, true>;
+template [[host_name("compositeLeanKernel")]] kernel decltype(composite<true, true>) composite<true, true>;
 
-// List 0: tiles that need the full composite. List 1: the lean one will do.
+// List 0: tiles that need the full composite. List 1: the lean one will do. List 2: the one for water.
 kernel void compositeTilesKernel(constant Uniforms& u [[buffer(0)]], constant Cine& k [[buffer(8)]], constant Fluids& fluids [[buffer(9)]],
                                  device TileArgs* args [[buffer(10)]], device uint* lists [[buffer(11)]],
                                  texture2d<float, access::read> geom [[texture(0)]],
@@ -2567,15 +2586,31 @@ kernel void compositeTilesKernel(constant Uniforms& u [[buffer(0)]], constant Ci
     int2 size = int2(geom.get_width(), geom.get_height());
     float2 scale = float2(size) / float2(out.get_width(), out.get_height());
     bool shafts = u.p7.z > 0 && u.sunColor.w > 0.5 && !(k.fog.x > 0.5 && k.haze.x > 0.5);
-    bool full = u.p5.w > 0.5 || u.p4.x > 0.5 || k.surf.x > 0 || k.surf.y > 0 || fluids.info.z > 0 || shafts;
+    bool full = u.p5.w > 0.5 || u.p4.x > 0.5 || k.surf.x > 0 || k.surf.y > 0, water = false;
+    float2 tile = 8 / float2(out.get_width(), out.get_height()), uv0 = float2(id) * tile;
+    if (shafts && !full) {  // they reach only so far from the sun, see the end of the composite
+        float4 clip = u.viewProj * float4(u.sunDir.xyz, 0);
+        float2 sun = clip.xy / clip.w * 0.5 + 0.5, off = sun - clamp(sun, uv0, uv0 + tile);
+        full = clip.w > 0 && length(off * float2(float(out.get_width()) / out.get_height(), 1)) * 0.9 < 1;
+    }
     // the composite looks for water two samples away
     int2 from = max(int2(floor(float2(id * 8) * scale)) - 3, int2(0)), to = min(int2(ceil(float2(id * 8 + 8) * scale)) + 3, size);
     for (int y = from.y; y < to.y && !full; y++)
         for (int x = from.x; x < to.x && !full; x++) {
             float4 g = geom.read(uint2(x, y));
             float tag = length_squared(g.xyz);
-            full = g.w >= 0 && ((tag > 2.2 && tag < 6.3) || tag > 12);  // water, or a light source: lava is one
+            full = g.w >= 0 && tag > 12;  // a light source: lava is one
+            water = water || (g.w >= 0 && tag > 2.2 && tag < 6.3);
         }
+    // hot air: the composite looks for lava up to 0.108 of the picture below each pixel
+    if (fluids.info.z > 0 && !full) {
+        int low = max(int((uv0.y - 0.108) * size.y) - 1, 0), left = int(uv0.x * size.x), right = min(int((uv0.x + tile.x) * size.x) + 1, size.x);
+        for (int y = low; y < from.y && !full; y++)
+            for (int x = left; x < right && !full; x++) {
+                float4 g = geom.read(uint2(x, y));
+                full = g.w >= 0 && g.w < 48 && length_squared(g.xyz) > 12;
+            }
+    }
     // glass changes only the pixels where the reflection pass marked a pane, read here as the composite reads it
     if (u.p8.w > 0.5 && u.p2.x > 0.5 && !full) {
         int2 panes = int2(specGeom.get_width(), specGeom.get_height());
@@ -2587,7 +2622,7 @@ kernel void compositeTilesKernel(constant Uniforms& u [[buffer(0)]], constant Ci
                 full = pane.w >= 0 && length_squared(pane.xyz) > 6.25;
             }
     }
-    uint list = full ? 0 : 1;
+    uint list = full ? 0 : water ? 2 : 1;
     lists[list * grid.x * grid.y + atomic_fetch_add_explicit(&args[list].groups, 1, memory_order_relaxed)] = id.x | id.y << 16;
 }
 
