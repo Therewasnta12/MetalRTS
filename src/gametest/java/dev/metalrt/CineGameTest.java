@@ -315,6 +315,11 @@ public class CineGameTest implements FabricClientGameTest {
         check(!Config.on("reflections") && Config.on("clouds"));
         Config.set("reflections", 1);
         check(Config.on("reflections"));
+        Config.set("restLight", 0);
+        Config.recommend(java.util.List.of("restLight"));
+        check(Config.on("restLight"));
+        Config.set("preset", 0);
+        check(!Config.on("restLight"));
         Config.recommend(java.util.List.of("bloom"));
         Config.recommend(java.util.List.of());
         check(Config.on("bloom"));

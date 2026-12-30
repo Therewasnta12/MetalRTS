@@ -36,6 +36,11 @@ final class Config {
     private static final Map<String, String> ADVISABLE = Map.of("reflections", "very high",
             "leafGaps", "medium", "fogShafts", "medium", "fog", "medium", "cloudShadows", "low", "softShadows", "low",
             "lavaHaze", "low", "bloom", "low");
+    /** Optimizations it may switch on, with what each does for performance. */
+    private static final Map<String, String> BOOSTS = Map.of("autoScale", "saves a lot in large windows",
+            "autoQuality", "lowers clouds, fog and rays only while frames are slow", "restLight", "saves some GPU, new light may show late",
+            "gentleUploads", "less stutter while flying, new land appears later", "viewFirst", "what is ahead loads first",
+            "fluidLod", "saves a little on splashes", "frameGen", "smoother below 30 fps, adds input delay");
     /** 0 leaves everything as chosen, 1 is the cheapest automatic quality goes. */
     static float relief;
     private static String section;
@@ -339,31 +344,37 @@ final class Config {
         } else VALUES.put(key, value);
     }
 
-    /** The settings the on-device model is asked about: what the recommended preset leaves on. */
+    /** The settings the on-device model is asked about: effects the recommended preset leaves on, optimizations it leaves off. */
     static Map<String, String> advisable() {
-        Map<String, String> on = new LinkedHashMap<>();
+        Map<String, String> ask = new LinkedHashMap<>();
         for (Setting s : SETTINGS) {
-            String cost = ADVISABLE.get(s.key());
-            if (cost != null && PRESETS.get(suitedPreset).getOrDefault(s.key(), VALUES.get(s.key())) != 0) on.put(s.key(), cost);
+            boolean on = PRESETS.get(suitedPreset).getOrDefault(s.key(), VALUES.get(s.key())) != 0;
+            String note = (on ? ADVISABLE : BOOSTS).get(s.key());
+            if (note != null) ask.put(s.key(), note);
         }
-        return on;
+        return ask;
+    }
+
+    static boolean boost(String key) {
+        return BOOSTS.containsKey(key);
     }
 
     static String suitedPresetName() {
         return SETTINGS.stream().filter(s -> s.key().equals("preset")).findFirst().orElseThrow().names()[suitedPreset];
     }
 
-    /** The preset for this chip and memory, with these switched off on top. Returns the labels switched off. */
-    static List<String> recommend(List<String> off) {
+    /** The preset for this chip and memory, with the model's changes on top. Returns what it changed. */
+    static List<String> recommend(List<String> picked) {
         VALUES.put("preset", suitedPreset);
         EDITS.clear();
-        List<String> labels = new ArrayList<>();
+        Map<String, String> allowed = advisable();
+        List<String> changes = new ArrayList<>();
         for (Setting s : SETTINGS) {
-            if (!off.contains(s.key()) || !advisable().containsKey(s.key())) continue;
-            EDITS.put(s.key(), 0);
-            labels.add(s.label());
+            if (!picked.contains(s.key()) || !allowed.containsKey(s.key())) continue;
+            EDITS.put(s.key(), boost(s.key()) ? 1 : 0);
+            changes.add(s.label() + (boost(s.key()) ? " on" : " off"));
         }
-        return labels;
+        return changes;
     }
 
     /** Frame rate governor: slow to react, slower to give quality back, so it does not swing. */
