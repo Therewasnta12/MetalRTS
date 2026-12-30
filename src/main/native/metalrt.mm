@@ -1525,7 +1525,7 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         }
         if (fog) run(enc, f, @"fogKernel", gFog[cur], @[ gDepth, gFog[old], gFog[cur], skyMap, shade ]);
         [gTable setAddress:record.gpuAddress atIndex:13];
-        sortTiles(enc, f, @"compositeTilesKernel", @[ gGeom[cur], gOut ], gOut);
+        sortTiles(enc, f, @"compositeTilesKernel", @[ gGeom[cur], gOut, gSpecGeom[cur] ?: gPlain ], gOut);
         NSArray *layers = @[ gColor, l, r, gGeom[cur], gMat, gBloom[0], gOut, gDepth, gField, spec, gSpecGeom[cur] ?: gPlain,
             fog ? gFog[cur] : gPlain, shade, cloud, cloudDist, skyView, roof, skyMap,
             upscale ? gSpecFull : spec, gSun ?: gPlain ];

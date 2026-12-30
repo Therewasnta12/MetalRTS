@@ -2560,11 +2560,12 @@ kernel void compositeTilesKernel(constant Uniforms& u [[buffer(0)]], constant Ci
                                  device TileArgs* args [[buffer(10)]], device uint* lists [[buffer(11)]],
                                  texture2d<float, access::read> geom [[texture(0)]],
                                  texture2d<float, access::read> out [[texture(1)]],
+                                 texture2d<float, access::read> specGeom [[texture(2)]],
                                  uint2 id [[thread_position_in_grid]], uint2 grid [[threads_per_grid]]) {
     int2 size = int2(geom.get_width(), geom.get_height());
     float2 scale = float2(size) / float2(out.get_width(), out.get_height());
     bool shafts = u.p7.z > 0 && u.sunColor.w > 0.5 && !(k.fog.x > 0.5 && k.haze.x > 0.5);
-    bool full = u.p5.w > 0.5 || u.p8.w > 0.5 || u.p4.x > 0.5 || k.surf.x > 0 || k.surf.y > 0 || fluids.info.z > 0 || shafts;
+    bool full = u.p5.w > 0.5 || u.p4.x > 0.5 || k.surf.x > 0 || k.surf.y > 0 || fluids.info.z > 0 || shafts;
     // the composite looks for water two samples away
     int2 from = max(int2(floor(float2(id * 8) * scale)) - 3, int2(0)), to = min(int2(ceil(float2(id * 8 + 8) * scale)) + 3, size);
     for (int y = from.y; y < to.y && !full; y++)
@@ -2573,6 +2574,17 @@ kernel void compositeTilesKernel(constant Uniforms& u [[buffer(0)]], constant Ci
             float tag = length_squared(g.xyz);
             full = g.w >= 0 && ((tag > 2.2 && tag < 6.3) || tag > 12);  // water, or a light source: lava is one
         }
+    // glass changes only the pixels where the reflection pass marked a pane, read here as the composite reads it
+    if (u.p8.w > 0.5 && u.p2.x > 0.5 && !full) {
+        int2 panes = int2(specGeom.get_width(), specGeom.get_height());
+        float2 per = float2(panes) / float2(out.get_width(), out.get_height());
+        int2 lo = int2((float2(id * 8) + 0.5) * per), hi = min(int2((float2(id * 8) + 7.5) * per) + 1, panes);
+        for (int y = lo.y; y < hi.y && !full; y++)
+            for (int x = lo.x; x < hi.x && !full; x++) {
+                float4 pane = specGeom.read(uint2(x, y));
+                full = pane.w >= 0 && length_squared(pane.xyz) > 6.25;
+            }
+    }
     uint list = full ? 0 : 1;
     lists[list * grid.x * grid.y + atomic_fetch_add_explicit(&args[list].groups, 1, memory_order_relaxed)] = id.x | id.y << 16;
 }
