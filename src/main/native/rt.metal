@@ -2612,7 +2612,10 @@ kernel void motionKernel(constant Uniforms& u [[buffer(0)]],
     uint2 gq = uint2(uv * float2(geom.get_width(), geom.get_height()));
     float4 g = geom.read(gq);
     if (g.w >= 0 && abs(length(g.xyz) - 2) < 0.3) {
-        float t = viewDir(u, (float2(gq) + 0.5) / float2(geom.get_width(), geom.get_height())).y * g.w / ray_.y;
+        // along this pixel's ray to the plane of that surface, which over a drop is far from level
+        float3 n = normalize(g.xyz), seen = viewDir(u, (float2(gq) + 0.5) / float2(geom.get_width(), geom.get_height()));
+        float facing = dot(ray_, n);
+        float t = abs(facing) > 0.05 ? dot(seen, n) * g.w / facing : g.w;
         if (t > 0 && t < dist - 0.05) dist = t;
     }
     bool sky_ = dist >= 1e5;
@@ -2714,7 +2717,8 @@ kernel void taaKernel(constant Uniforms& u [[buffer(0)]],
     mean /= 9;
     float3 sigma = sqrt(max(square / 9 - mean * mean, 0.0));
     float2 uv = (float2(id) + 0.5) / float2(size), was = uv - closest.xy;
-    float3 result = here.rgb;
+    // with no history to lean on, the neighbourhood stands in: a raw jittered sample shimmers as the camera moves
+    float3 result = mix(here.rgb, fromYCoCg(mean), 0.5);
     if (u.info.x < 0.5 && closest.z > 0 && all(was > 0) && all(was < 1)) {
         // was the same surface there last frame? if not, it has just been uncovered
         bool seen = false;
@@ -2728,7 +2732,7 @@ kernel void taaKernel(constant Uniforms& u [[buffer(0)]],
             float3 over = abs(off) / extent;
             old = mean + off / max(1.0, max3(over.x, over.y, over.z));  // clip towards what is there now
             float speed = length(closest.xy * float2(size));
-            result = mix(fromYCoCg(old), here.rgb, mix(0.1, 0.25, saturate(speed / 16)));
+            result = mix(fromYCoCg(old), here.rgb, mix(0.1, 0.15, saturate(speed / 16)));
         }
     }
     keep.write(float4(result, here.a), id);

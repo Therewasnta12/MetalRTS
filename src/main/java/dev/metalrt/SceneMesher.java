@@ -573,9 +573,8 @@ final class SceneMesher {
                         corners = new float[4];
                         for (int i = 0; i < 4; i++) corners[i] = corner(job, states, type, x + (i & 1), y, z + (i >> 1), pos, at);
                         int fx = x, fy = y, fz = z;
-                        lift = Round.lift((cx, cz) -> corner(job, states, type, cx, fy, cz, pos, at), x, z,
-                                height(job, states, type, fx, y, z - 1, pos, at) > 0, height(job, states, type, fx, y, fz + 1, pos, at) > 0,
-                                height(job, states, type, x - 1, y, fz, pos, at) > 0, height(job, states, type, fx + 1, y, fz, pos, at) > 0);
+                        lift = Round.lift((cx, cz) -> corner(job, states, type, cx, fy, cz, pos, at),
+                                (cx, cz) -> drops(job, states, type, cx, fy, cz, pos, at), fx, z);
                     }
                     if (shape != null && look.plant() && !plants) isBare = true;
                     else if (shape != null) {
@@ -632,18 +631,22 @@ final class SceneMesher {
                                 z1 = (float) b.maxZ;
                             }
                             int flags = ((water ? 1 : 0) | dir.ordinal() << 1 | (look.leaves() ? 16 : 0) | (glass ? 32 : 0) | (ice ? 64 : 0) | (light > 0 ? 128 : 0)) << 24;
-                            int cuts = lift != null && dir == Direction.UP ? Round.CUTS : 1;
+                            boolean side = lift != null && dir.getAxis().isHorizontal() && bent(lift, dir);
+                            int across = lift != null && dir == Direction.UP ? Round.CUTS : 1;
+                            int pieces = side ? Round.CUTS : across * across;
                             // water has no emission: that byte says which neighbours a fall comes down in
                             int churn = water && dir == Direction.UP ? falls(job, states, fluid.getType(), x, y, z, next) << 16 : 0;
-                            for (int cut = 0; cut < cuts * cuts; cut++) {
+                            for (int cut = 0; cut < pieces; cut++) {
                                 if ((quads + 1) * Mesh.STRIDE > out.length) out = Arrays.copyOf(out, out.length * 2);
                                 int to = quads * Mesh.STRIDE;
                                 float[] top = corners;
-                                if (cuts == 1) {
+                                if (side) {
+                                    strip(out, to, dir, x, y, z, corners, lift, cut);
+                                } else if (across == 1) {
                                     face(out, to, dir, x + x0, y + y0, z + z0, x + x1, y + y1, z + z1);
                                     if (corners != null) slope(out, to, x, y, z, corners);
                                 } else {
-                                    top = rounded(out, to, x, y, z, corners, lift, cut % cuts, cut / cuts);
+                                    top = rounded(out, to, x, y, z, corners, lift, cut % across, cut / across);
                                 }
                                 out[to + 12] = color;
                                 int material = water || liquid && name.equals("lava")
@@ -712,6 +715,39 @@ final class SceneMesher {
     }
 
     private static final int[][] AROUND = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 }, { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } };
+
+    /** Whether the fluid can fall away at a corner: an open cell beside it with nothing solid underneath. */
+    private static boolean drops(Job job, BlockState[] states, Fluid type, int x, int y, int z, BlockPos pos, BlockPos.MutableBlockPos at) {
+        for (int i = 0; i < 4; i++) {
+            int cx = x - 1 + (i & 1), cz = z - 1 + (i >> 1);
+            if (height(job, states, type, cx, y, cz, pos, at) == 0 && height(job, states, type, cx, y - 1, cz, pos, at) >= 0) return true;
+        }
+        return false;
+    }
+
+    /** Whether the rounded top leaves the straight line along the side facing dir. */
+    private static boolean bent(float[] lift, Direction dir) {
+        for (int k = 1; k < Round.CUTS; k++) {
+            float s = (float) k / Round.CUTS;
+            float up = lift[dir.getAxis() == Direction.Axis.Z ? Round.index(s, dir == Direction.NORTH ? 0 : 1)
+                    : Round.index(dir == Direction.WEST ? 0 : 1, s)];
+            if (up != 0) return true;
+        }
+        return false;
+    }
+
+    /** One upright strip of a side face, its top on the rounded surface. */
+    private static void strip(int[] out, int at, Direction dir, int x, int y, int z, float[] c, float[] lift, int k) {
+        float from = (float) k / Round.CUTS, to = (float) (k + 1) / Round.CUTS;
+        boolean alongX = dir.getAxis() == Direction.Axis.Z;
+        face(out, at, dir, x + (alongX ? from : 0), y, z + (alongX ? 0 : from), x + (alongX ? to : 1), y + 1, z + (alongX ? 1 : to));
+        for (int i = 0; i < 4; i++) {
+            if (Float.intBitsToFloat(out[at + i * 3 + 1]) < y + 0.5f) continue;
+            float s = Float.intBitsToFloat(out[at + i * 3]) - x, t = Float.intBitsToFloat(out[at + i * 3 + 2]) - z;
+            float h = (c[0] * (1 - s) + c[1] * s) * (1 - t) + (c[2] * (1 - s) + c[3] * s) * t + lift[Round.index(s, t)];
+            out[at + i * 3 + 1] = Float.floatToRawIntBits(y + h);
+        }
+    }
 
     /** The height of a fluid corner, as MetalRender draws it. x, z: the corner, 0..16. */
     private static float corner(Job job, BlockState[] states, Fluid type, int x, int y, int z, BlockPos pos, BlockPos.MutableBlockPos at) {
