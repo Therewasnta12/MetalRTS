@@ -980,7 +980,7 @@ static bool skipPixel(constant Uniforms& u, Scene s, float2 uv, float d) {
     // water writes no depth: the floor being out of range says nothing about the surface above it
     float3 look = normalize(unproject(u, uv, d));
     Hit top = {};
-    if (u.p5.x > 0.5 && u.p2.x > 0.5 && u.p5.w < 0.5 && look.y < 0)
+    if (u.p5.w < 0.5 && look.y < 0)
         top = trace(s, u.camOff.xyz, look, 0.97 * u.p4.w / max(length(look.xz), 0.1), SOLID | WATER);
     return !(top.hit && top.water);
 }
@@ -1016,7 +1016,7 @@ static Surface surfaceAt(constant Uniforms& u, Scene s, constant Cine& k, textur
     // edges and far blocks, and crawl as you move.
     float slack = 0.01 * dist + 0.08;
     // water and ice don't write depth, so this ray also finds a surface in front of what the depth buffer saw
-    bool seeWater = u.p5.x > 0.5 && u.p2.x > 0.5 && u.p5.w < 0.5;
+    bool seeWater = u.p5.w < 0.5;  // with reflections off too: waves and depth colour are drawn on it
     Hit surf = trace(s, u.camOff.xyz, v, dist + slack, seeWater ? SOLID | WATER : SOLID);
     // the raster drew past this block: a hole in leaves, a fence or a trapdoor. Look through it too.
     for (int i = 0; i < 4 && surf.hit && !surf.water && !surf.ice && !(surf.emit > 0 && lavaColor(surf.albedo)) && surf.t < dist - slack; i++) {
@@ -1203,7 +1203,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
         }
     }
 
-    bool water_ = surf.hit && surf.water && u.p5.x > 0.5 && u.p5.w < 0.5;
+    bool water_ = surf.hit && surf.water && u.p5.w < 0.5;
     float sun = 1;
     int mode = int(u.p1.y);
     if (mode != 0 && u.sunColor.w > 0.5) {
@@ -1287,7 +1287,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
 
     bool water = water_;
     // roughness for the composite; 1 means no reflection
-    bool shiny = u.p2.x > 0.5 && (water || (!surf.water && u.p2.z > 0.5 && !foliage));
+    bool shiny = u.p2.x > 0.5 && (water ? u.p5.x > 0.5 : !surf.water && u.p2.z > 0.5 && !foliage);
 
     if (surf.hit && surf.leaves && sun > 0 && u.sunColor.w > 0.5)  // sunlight shining through leaves
         gi += u.sunColor.rgb * sun * pow(saturate(dot(v, u.sunDir.xyz)), 3.0) * 0.6 * u.p7.w;  // tinted by the leaf texture
