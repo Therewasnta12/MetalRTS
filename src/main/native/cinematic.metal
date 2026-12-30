@@ -292,7 +292,8 @@ kernel void cloudKernel(constant Cine& k [[buffer(8)]], texture2d<float, access:
             open = isSky(lastDepth.read(uint2(q)));
         }
         if (!open) {
-            out.write(float4(0, 0, 0, -1), id);  // -1: unknown, the sky map stands in
+            // a < 0: unknown, the sky map stands in. Far below zero so any filtered blend with a neighbour stays negative.
+            out.write(float4(0, 0, 0, -1000), id);
             outDist.write(float4(1e5), id);
             return;
         }

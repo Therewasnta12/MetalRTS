@@ -1064,7 +1064,9 @@ static float sunSeen(constant Uniforms& u, Scene s, primitive_acceleration_struc
     float3 sd = u.sunDir.xyz, side, up;
     sunBasis(sd, side, up);
     // p1.z 1 is the real sun: a disc 0.265 degrees in radius
-    float spread = foliage ? 0 : u.p1.z * 0.00463, spin = steady ? 0 : rnd(seed) * 6.2831853;
+    // far off a penumbra is under a pixel wide, so random rays only make it flash: fade to the one centre ray
+    float spread = foliage ? 0 : u.p1.z * 0.00463 * saturate((64 - length(from - u.camOff.xyz)) / 32);
+    float spin = steady ? 0 : rnd(seed) * 6.2831853;
     int count = distant || spread == 0 ? 1 : int(u.p8.z);
     float lit = 0;
     int rays = count;
