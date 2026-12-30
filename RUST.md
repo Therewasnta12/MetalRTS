@@ -4,6 +4,8 @@
 Java keeps Minecraft, Fabric and world access; Rust (`src/main/rust`, linked into `libmetalrt.dylib`) does
 batched CPU work on buffers Java owns; Metal renders. One JNI call per mesh or per frame, never per block.
 
+What else was considered for migration, with timings: [MIGRATION-AUDIT.md](MIGRATION-AUDIT.md).
+
 ## Migrated
 
 | Component | Rust function | Responsibility | Called |
@@ -38,3 +40,12 @@ Unmeasured: these remove work by construction, but nothing has been timed.
 | Acoustic voxel grid | 16-wide bulk copies; reading the blocks stays in Java |
 | Entity capture | Calls Minecraft's model renderers |
 | Entity-carried lights | Reads entities and items |
+
+## Section store (src/main/rust/src/scene.rs)
+
+Rust keeps the section meshes and chooses, orders and packs each upload. `buildScene` prepares changed
+sections on all cores, and independent GPU passes (wave, light cache, roof, shadow map; fog and bloom)
+run without a barrier between them. `./gradlew checkRust` compares uploads with the Java they replaced.
+
+Timings on an M2: no speedup shown. Upload plus structure build differs by up to nearly 2x between runs of the
+same build, and GPU time with overlapped and serial passes matched within that noise (one run each).
