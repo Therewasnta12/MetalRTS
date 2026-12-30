@@ -116,6 +116,7 @@ final class GlassMenu {
             JsonObject json = new JsonObject();
             json.addProperty("key", key);
             json.addProperty("cost", cost);
+            json.addProperty("boost", Config.boost(key));
             advisable.add(json);
         });
         state.add("advisable", advisable);

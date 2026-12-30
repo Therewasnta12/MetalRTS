@@ -97,12 +97,12 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
     }
 
     /** Applies the recommended settings and says what happened; "?" in the list means the model gave no answer. */
-    static void recommend(List<String> off) {
-        List<String> labels = Config.recommend(off);
-        String text = "MetalRT: " + Config.suitedPresetName() + " preset for this Mac. " + (off.contains("?")
+    static void recommend(List<String> picked) {
+        List<String> changes = Config.recommend(picked);
+        String text = "MetalRT: " + Config.suitedPresetName() + " preset for this Mac. " + (picked.contains("?")
                 ? "The on-device model gave no advice."
-                : labels.isEmpty() ? "Apple's on-device model kept everything on."
-                : "Turned off on Apple's on-device model's advice: " + String.join(", ", labels) + ".");
+                : changes.isEmpty() ? "Apple's on-device model changed nothing."
+                : "Changed on Apple's on-device model's advice: " + String.join(", ", changes) + ".");
         LOG.info(text);
         var player = Minecraft.getInstance().player;
         if (player != null) player.sendSystemMessage(Component.literal(text));

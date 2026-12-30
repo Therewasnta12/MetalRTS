@@ -12,7 +12,7 @@ struct Setting: Decodable, Identifiable {
     var id: String { key }
 }
 
-struct Candidate: Decodable { let key, cost: String }
+struct Candidate: Decodable { let key, cost: String; let boost: Bool }
 
 struct Snapshot: Decodable {
     let emergency: String
@@ -22,19 +22,22 @@ struct Snapshot: Decodable {
     let advisable: [Candidate]
 }
 
-/// Asks Apple's on-device model what to switch off. The schema only lets it answer with keys from the list.
-func advise(preset: String, candidates: [Candidate], labels: [String: String]) async throws -> [String] {
+/// Asks Apple's on-device model what to switch off, or with `boost` which optimizations to switch on. The schema only lets it answer with keys from the list.
+func advise(boost: Bool, preset: String, candidates all: [Candidate], labels: [String: String]) async throws -> [String] {
+    let candidates = all.filter { $0.boost == boost }
     if candidates.isEmpty { return [] }
     var size = 0
     sysctlbyname("machdep.cpu.brand_string", nil, &size, nil, 0)
     var chip = [CChar](repeating: 0, count: max(size, 1))
     sysctlbyname("machdep.cpu.brand_string", &chip, &size, nil, 0)
     let gb = ProcessInfo.processInfo.physicalMemory >> 30
-    let list = candidates.map { "\($0.key): \(labels[$0.key] ?? $0.key), GPU cost \($0.cost)" }.joined(separator: "\n")
+    let list = candidates.map { "\($0.key): \(labels[$0.key] ?? $0.key), \(boost ? "" : "GPU cost ")\($0.cost)" }.joined(separator: "\n")
     let key = DynamicGenerationSchema(name: "Key", anyOf: candidates.map(\.key))
     let schema = try GenerationSchema(root: DynamicGenerationSchema(arrayOf: key, maximumElements: 3), dependencies: [])
-    let session = LanguageModelSession(instructions: "You tune a Minecraft ray tracing mod for frame rate. Pick the effects to switch off: costly ones first, more on a weaker Mac. Pick none if the Mac is strong.")
-    let answer = try await session.respond(to: "Mac: \(String(cString: chip)), \(gb) GB memory. Preset: \(preset).\nEffects that are on:\n\(list)",
+    let session = LanguageModelSession(instructions: boost
+        ? "You tune a Minecraft ray tracing mod for frame rate. Pick the optimizations to switch on: the ones that help this Mac most for the least drawback."
+        : "You tune a Minecraft ray tracing mod for frame rate. Pick the effects to switch off: costly ones first, more on a weaker Mac. Pick none if the Mac is strong.")
+    let answer = try await session.respond(to: "Mac: \(String(cString: chip)), \(gb) GB memory. Preset: \(preset).\n\(boost ? "Optimizations that are off" : "Effects that are on"):\n\(list)",
                                            schema: schema, options: GenerationOptions(sampling: .greedy))
     return Array(Set(try answer.content.value([String].self))).sorted()
 }
@@ -94,7 +97,11 @@ func advise(preset: String, candidates: [Candidate], labels: [String: String]) a
             send("done")
         }
         let work = Task { @MainActor in
-            do { finish(try await advise(preset: preset, candidates: advisable, labels: labels).joined(separator: ",")) }
+            do {
+                var picked: [String] = []
+                for boost in [false, true] { picked += try await advise(boost: boost, preset: preset, candidates: advisable, labels: labels) }
+                finish(picked.joined(separator: ","))
+            }
             catch { finish("?") }
         }
         Task { @MainActor in
@@ -194,7 +201,7 @@ struct ModeChooser: View {
     var body: some View {
         VStack(spacing: 16) {
             Text("How should MetalRTS run?").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-            Text("Recommended picks the preset for your Mac's chip and memory, then asks Apple's on-device model what to turn off. Manual leaves your settings as they are.")
+            Text("Recommended picks the preset for your Mac's chip and memory, then asks Apple's on-device model what to turn off and which optimizations to turn on. Manual leaves your settings as they are.")
                 .foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             if model.thinking {
                 ProgressView("Asking the on-device model…")
