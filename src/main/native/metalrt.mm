@@ -70,6 +70,7 @@ static std::vector<float> gLights;  // this frame's light list, eight floats eac
 static std::unordered_map<uint64_t, Blas> gSections;
 static NSArray<id<MTLAccelerationStructure>> *gUsed;  // everything the instance structure points at
 static bool gPending = false;
+static bool gWater = false;  // any in the scene? if not, nothing shows its waves
 static bool gGlass = false;  // any in the scene? if not, the rays that look for it are skipped
 static std::vector<Box> gGlassBoxes;  // one per section that has any
 
@@ -137,7 +138,7 @@ static NSUInteger gSpecWidth = 0;
 struct Uses { bool mirrors, motion, taa, interp, shadowMap, last; };
 static int gIdx = 0;
 static id<MTLBuffer> gTiles;  // kTileLists dispatch sizes, then as many lists of 8x8 tiles
-static const NSUInteger kTileLists = 2;
+static const NSUInteger kTileLists = 3;
 // sky and camera effects; the ones that are switched off are not allocated
 static id<MTLTexture> gTrans, gMulti, gSkyView, gSkyMap, gNoise, gWeather, gSkyOut, gCloud[2], gCloudDist[2], gCloudShade, gFog[2], gRoof;
 static id<MTLTexture> gPlain;  // bound where a disabled effect's texture would be
@@ -292,7 +293,7 @@ static void buildScene(id<MTLCommandBuffer> cb) {
         return;
     }
 
-    gGlass = false;
+    gGlass = gWater = false;
     gGlassBoxes.clear();
     std::unordered_map<uint64_t, Blas> next;
     NSMutableArray<id<MTLAccelerationStructure>> *used = [NSMutableArray new];
@@ -358,6 +359,7 @@ static void buildScene(id<MTLCommandBuffer> cb) {
         next[key] = blas;
 
         gGlass |= counts[1] > 0;
+        gWater |= counts[2] > 0;
         if (counts[1]) {
             simd_float3 origin;
             memcpy(&origin, s + 5, 12);
@@ -677,7 +679,7 @@ static void finishPass(id<MTL4ComputeCommandEncoder> enc, Frame &f, NSString *na
     if (f.stamps) stamp(enc, f, std::string(name.UTF8String) + (constant ? "." + std::to_string(constant) : ""));
 }
 
-// Sorts the 8x8 tiles of `target` into two lists, for runTiles.
+// Sorts the 8x8 tiles of `target` into lists, for runTiles.
 static void sortTiles(id<MTL4ComputeCommandEncoder> enc, Frame &f, NSString *name, NSArray<id<MTLTexture>> *textures, id<MTLTexture> target) {
     for (NSUInteger i = 0; i < textures.count; i++) [gTable setTexture:textures[i].gpuResourceID atIndex:i];
     [gTable setAddress:gTiles.gpuAddress atIndex:10];
@@ -1342,6 +1344,7 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         simd_float3 lo = simd_make_float3(1e9f, 1e9f, 1e9f), hi = -lo;
         for (const Box &b : gGlassBoxes) lo = simd_min(lo, b.lo), hi = simd_max(hi, b.hi);
         for (int i = 0; i < 3; i++) u[220 + i] = lo[i] - 0.01f, u[224 + i] = hi[i] + 0.01f;  // glassLo, glassHi: panes are flat
+        u[227] = shadowMode == 2 && sunDiv && sunDiv < div;  // glassHi.w: sunKernel runs
         if (gLights.empty()) gLights.assign(8, 0.0f);  // never zero length; the uniforms say how many count
         id<MTLBuffer> lights = [gDevice newBufferWithBytes:gLights.data() length:gLights.size() * 4
                                                    options:MTLResourceStorageModeShared];
@@ -1366,6 +1369,10 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         Timed encode{"cpu.encode"};
         if (gProfile) collect(f);
         [f.allocator reset];
+        static bool waved = false;
+        bool waves = gWater || u[91] > 0.5f;  // p5.w: the eye is in water
+        if (waves && !waved) u[106] = 512;  // p9.z: moved a whole grid, so the simulation starts from still water
+        waved = waves;
         memcpy(f.constants.contents, u, sizeof(u));
         memcpy((char *)f.constants.contents + CINE_AT, k, sizeof(k));
         gFluids.resize(kFluidsMax / 4);
@@ -1438,13 +1445,13 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         stamp(enc, f, "start");
         copy(enc, @[ color, depth ], @[ gColor, gDepth ]);
         stamp(enc, f, "copy.in");
-        run(enc, f, @"waveKernel", gWave[0], @[ gWave[old], gWave[cur], gField ]);
+        if (waves) run(enc, f, @"waveKernel", gWave[0], @[ gWave[old], gWave[cur], gField ]);
         run(enc, f, @"resolveKernel", gField, @[]);  // one thread per cell of the light cache
         if (roofed) run(enc, f, @"roofKernel", gRoof, @[ gRoof ], roofNew ? 1 : 0);
         if (shadowMode == 1) run(enc, f, @"shadowMapKernel", gShadow, @[ gShadow ]);
         run(enc, f, @"traceKernel", gMat, @[ gDepth, gShadow ?: gPlain, gLight[2], gRefl[2], gGeom[cur], gMat, gColor, gField,
-            gCount[old], gGeom[old], skyMap, roof ]);
-        if (gSun) run(enc, f, @"sunKernel", gSun, @[ gDepth, roof, gSun ]);
+            gCount[old], gGeom[old], skyMap, roof, gRefl[old] ]);
+        if (gSun) run(enc, f, @"sunKernel", gSun, @[ gDepth, roof, gSun, gGeom[cur], gMat ]);
         if (mfx) {  // MetalFX reads the raw rays, before our own filters; it brings its own encoder
             run(enc, f, @"guideKernel", gGuide[0], @[ gGeom[cur], gGuide[0], gGuide[1], gGuide[2], gGuide[3], gGuide[4], gGuide[5] ]);
             [enc updateFence:gDenoiseFence afterEncoderStages:MTLStageDispatch];
@@ -1531,6 +1538,7 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
             upscale ? gSpecFull : spec, gSun ?: gPlain ];
         runTiles(enc, f, @"compositeKernel", 0, gOut, layers);
         runTiles(enc, f, @"compositeLeanKernel", 1, gOut, layers);
+        runTiles(enc, f, @"compositeWaterKernel", 2, gOut, layers);
         // next frame's terrain starts from nothing
         [enc barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageBlit
                      visibilityOptions:MTL4VisibilityOptionDevice];

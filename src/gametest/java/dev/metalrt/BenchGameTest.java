@@ -17,7 +17,8 @@ public class BenchGameTest implements FabricClientGameTest {
     public void runTest(ClientGameTestContext context) {
         if (System.getenv("METALRT_PROFILE") == null || "mesh".equals(System.getenv("METALRT_BENCH")) || "colour".equals(System.getenv("METALRT_BENCH")) || System.getenv("METALRT_CINE") != null && System.getenv("METALRT_BENCH") == null) return;
         boolean delay = "delay".equals(System.getenv("METALRT_BENCH"));
-        apply(delay ? "emAuto=0" : BASE);  // the delay test runs at the settings a new install gets
+        boolean shipped = delay || "shipped".equals(System.getenv("METALRT_BENCH"));
+        apply(shipped ? "emAuto=0" : BASE);  // these run at the settings a new install gets
         context.getInput().resizeWindow(1708, 960);
         context.runOnClient(mc -> {
             mc.options.renderDistance().set(8);
@@ -94,6 +95,10 @@ public class BenchGameTest implements FabricClientGameTest {
                 delay(context, server);
                 return;
             }
+            if (shipped) {
+                shipped(context, server);
+                return;
+            }
             if ("sustained".equals(only)) {
                 sustained(context, server);
                 return;
@@ -127,6 +132,27 @@ public class BenchGameTest implements FabricClientGameTest {
             }
             report(context, "moving");
         }
+    }
+
+    /** A pool, trees and lamps at the settings a new install gets, and what makes the composite dear. METALRT_ROWS picks rows. */
+    private static void shipped(ClientGameTestContext context, TestServerContext server) {
+        context.waitTicks(80);
+        for (String c : new String[] { "fill -24 176 -24 24 180 24 stone", "fill -24 181 -24 24 181 24 grass_block", "fill -9 179 -4 9 181 14 water",
+                "fill -20 186 2 -12 189 12 oak_leaves[persistent=true]", "fill -16 182 7 -16 185 7 oak_log", "fill 12 182 6 20 186 6 stone_bricks",
+                "setblock 10 182 2 sea_lantern", "setblock -10 182 14 sea_lantern", "setblock 4 182 16 glowstone", "setblock -11 182 -2 torch",
+                "summon cow 11 182 -1 {NoAI:1b,Silent:1b}", "tp @a 0 185 -12 0 18" }) server.runCommand(c);
+        if (System.getenv("METALRT_SHOTS") != null) apply("cloudAnim=0 windFx=0");
+        context.waitTicks(300);
+        row(context, "shipped", "f3=1");
+        row(context, "shipped performance", "preset=1");
+        row(context, "shipped fine sun", "sunRes=1");
+        row(context, "shipped half", "renderScale=1");
+        server.runCommand("fill -3 181 -20 3 181 -17 lava");  // behind the camera
+        context.waitTicks(100);
+        row(context, "shipped lava behind", "f3=1");
+        server.runCommand("fill -3 181 -8 3 181 -6 lava");
+        context.waitTicks(100);
+        row(context, "shipped lava seen", "f3=1");
     }
 
     /** Does CPU time before the send change the frame time? METALRT_BENCH=delay. */
