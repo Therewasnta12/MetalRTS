@@ -260,8 +260,8 @@ static bool clearPath(Scene s, float3 o, float3 d, float maxT) {
     it.accept_any_intersection(true);
     auto r = it.intersect(ray(o, d, 0.001, maxT), s.accel, SOLID);
     if (r.type == intersection_type::none) return true;
-    // only a leaf may let it through after all, and any hit is not the nearest: walk the ray again
-    if (!s.holes || !holeMask(s.quads[r.user_instance_id + r.primitive_id / 2].props)) return false;
+    // only a leaf gap lets it through after all. Any hit on an opaque texel settles it; through a gap, walk the ray again
+    if (!inHole(s, s.quads[r.user_instance_id + r.primitive_id / 2].props, o + d * r.distance)) return false;
     return !trace(s, o, d, maxT, SOLID).hit;
 }
 
@@ -2397,7 +2397,7 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
                 // The surface's sun (r.a) misses ledges and overhangs below it: one short ray, only where a filament
                 // shows. Lit water alone darkens between them, or shade would keep a faint net.
                 if (waterPx) {
-                    add = max(add - 0.004, 0.0);
+                    add = max(add - 0.015, 0.0);  // fainter light than this is not worth a shadow ray
                     if (any(add > 0) && !clearPath({accel, quads}, floorAt - ray_ * 0.05 + sun * 0.02, sun,
                                                    min(deep / sun.y, 24.0))) add = 0;
                 }
