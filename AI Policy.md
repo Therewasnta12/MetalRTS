@@ -4,7 +4,7 @@ This repo is made with the use of generative AI via Claude, with some contributi
 
 How is this project made?
 
-1. When planning I make a draft of how its suppsoe to looks then reseach and make sures the generative content mostly follows Apple's Human Interface Deisign Guidelines and add sources when needed.
+1. When planning I make a draft of how its suppsoe to looks then reseach and make sures the generative content that involves UI mostly follows Apple's Human Interface Deisign Guidelines and add sources when needed.
 
 2. Prompting: When prompting i draft out how and what to add with how it should be made, I aim to ensure that Claude doesnt hallucinate or add scripts/Code/files that can harm the user/'s computer or cause a security risk.  
 
