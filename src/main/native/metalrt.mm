@@ -1179,6 +1179,25 @@ extern "C" JNIEXPORT void JNICALL JNI(restore)(JNIEnv *, jclass, jlong mrContext
     }
 }
 
+// MetalRender's own allocator. Its encoders are Metal 4 ones underneath, where useResource does nothing: a plain
+// newBuffer read as zero in the vertex stage, one made this way is resident.
+@interface NSObject (MetalRenderResidency)
+- (id<MTLBuffer>)mr_newBufferWithBytes:(const void *)bytes length:(NSUInteger)length options:(MTLResourceOptions)options;
+@end
+
+static id<MTLBuffer> gPlants;
+
+extern "C" JNIEXPORT void JNICALL JNI(bindSway)(JNIEnv *env, jclass, jlong encoder, jfloat seconds, jfloat amount,
+                                                jobject plants) {
+    id<MTLRenderCommandEncoder> enc = (__bridge id<MTLRenderCommandEncoder>)(void *)encoder;
+    if (plants) gPlants = [(NSObject *)enc.device mr_newBufferWithBytes:env->GetDirectBufferAddress(plants)
+                                                                 length:env->GetDirectBufferCapacity(plants)
+                                                                options:MTLResourceStorageModeShared];
+    float sway[2] = {seconds, amount};
+    [enc setVertexBytes:sway length:sizeof(sway) atIndex:24];
+    [enc setVertexBuffer:gPlants offset:0 atIndex:25];
+}
+
 // Emergency Mode: give the memory back. Pipelines and queues stay, so switching on again is immediate.
 // Exclusive lighting: what record.metal notes per pixel while MetalRender draws the terrain.
 static id<MTLBuffer> gRecord;

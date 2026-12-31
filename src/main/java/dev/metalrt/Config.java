@@ -181,6 +181,7 @@ final class Config {
         slider("dayLength", "Day length", 5, 120, 20, " min", "Single player: changes the world's real clock. 20 is Minecraft's.");
 
         section = "Weather";
+        toggle("plantSway", "Waving plants", true, "Grass, flowers and crops move in the wind.");
         choice("weather", "Weather", 0, "Auto follows the world. Others only change what you see and hear.", "Auto", "Clear", "Partly cloudy", "Overcast",
                 "Light rain", "Heavy rain", "Thunderstorm", "Light snow", "Heavy snow", "Blizzard", "Fog", "Mist");
         slider("weatherIntensity", "Rain and snow amount", 10, 200, 100, "%", "");

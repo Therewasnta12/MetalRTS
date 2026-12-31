@@ -63,6 +63,9 @@ final class Native {
 
     static native void bindRecord(long encoder, long colorTexture);
 
+    /** What the terrain pipeline's vertex stage sways plants by. plants: a new Plants map, or null to keep the last. */
+    static native void bindSway(long encoder, float seconds, float amount, ByteBuffer plants);
+
     static native float gpuMillis();
 
     static native float interpMillis();

@@ -444,18 +444,20 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         recorded = false;
     }
 
-    /** Exclusive lighting: the terrain is drawn by a pipeline that lets the composite take vanilla's light out. */
+    private static boolean exclusiveLight() {
+        return Config.on("exclusive") && Config.on("lamps") && Config.on("giOn") && Config.get("shadows") != 0;
+    }
+
+    /** Our terrain pipeline: it sways plants, and lets the composite take vanilla's light out for exclusive lighting. */
     @Override
     public long terrainPipeline() {
-        if (!Config.on("exclusive") || !Config.on("lamps") || !Config.on("giOn")
-                || Config.get("shadows") == 0
-                || !mesher.hasScene || !isActive()) return 0;
+        if (!exclusiveLight() && !Config.on("plantSway") || !mesher.hasScene || !isActive()) return 0;
         try {
             if (terrainPipeline == null) terrainPipeline = Native.terrainPipeline(SiliconRTSKit.colorTexture(), SiliconRTSKit.recordSource());
             return terrainPipeline;
         } catch (Throwable t) {
             terrainPipeline = 0L;  // MetalRender's own pipeline stays in use
-            LOG.error("MetalRT exclusive lighting unavailable", t);
+            LOG.error("MetalRT terrain pipeline unavailable", t);
             return 0;
         }
     }
@@ -465,7 +467,9 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         if (terrainPipeline() == 0) return;
         try {
             Native.bindRecord(encoder, SiliconRTSKit.colorTexture());
-            recorded = true;
+            float seconds = (float) (System.nanoTime() / 1e9 % (20 * Math.PI));
+            Native.bindSway(encoder, seconds, Config.on("plantSway") ? 0.08f : 0, Plants.changed());
+            recorded = exclusiveLight();
         } catch (ReflectiveOperationException e) {
             fail(e.toString());
         }
