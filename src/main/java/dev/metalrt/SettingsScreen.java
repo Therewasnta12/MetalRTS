@@ -2,6 +2,11 @@
 package dev.metalrt;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import dev.metalrt.siliconrtskit.SiliconRTSKit;
+import net.fabricmc.loader.api.FabricLoader;
+import net.fabricmc.loader.api.ModContainer;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.resources.Identifier;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
@@ -9,14 +14,19 @@ import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 
 import java.util.List;
+import java.util.stream.Stream;
 
 /** Liquid Glass through {@link GlassMenu}; the panel drawn here is what shows if that cannot load. */
 final class SettingsScreen extends Screen {
     private static final int CARD = 26, GAP = 4, SIDE = 132, CONTROL = 110;
     private static final int ACCENT = 0xFF4C8DFF, PANEL = 0xF0101218, TEXT = 0xFFE8ECF4, DIM = 0xFF8A93A6;
 
+    static final String ABOUT = "About";
+    private static final Identifier ICON = Identifier.fromNamespaceAndPath("metalrt", "icon.png");
+
     private final Screen parent;
-    private final List<String> tabs = Config.SETTINGS.stream().map(Config.Setting::section).distinct().toList();
+    private final List<String> tabs = Stream.concat(Config.SETTINGS.stream().map(Config.Setting::section).distinct(),
+            Stream.of(ABOUT)).toList();
     private int tab, scroll, tabScroll;
     private Config.Setting dragging;
     private int left, top, right, bottom;
@@ -50,6 +60,23 @@ final class SettingsScreen extends Screen {
 
     private static String emergency() {
         return Config.on("emergency") ? "ON" : MetalRT.emergency() ? "AUTO" : "OFF";
+    }
+
+    /** Name and value of each line under About, for both menus. */
+    static String[][] about() {
+        return new String[][] {
+                {"MetalRTS", version(mod("metalrt"))},
+                {"SiliconRTSKit", SiliconRTSKit.VERSION},
+                {"MetalRender", version(mod("metalrender"))},
+        };
+    }
+
+    private static ModContainer mod(String id) {
+        return FabricLoader.getInstance().getModContainer(id).orElseThrow();
+    }
+
+    private static String version(ModContainer mod) {
+        return mod.getMetadata().getVersion().getFriendlyString();
     }
 
     /** Without glass the question is Minecraft's own; swapped here, not while drawing. */
@@ -183,6 +210,15 @@ final class SettingsScreen extends Screen {
                 g.centeredText(font, v + s.unit(), cx + CONTROL / 2, y + 4, DIM);
             }
             y += CARD + GAP;
+        }
+        if (tabs.get(tab).equals(ABOUT)) {
+            g.blit(RenderPipelines.GUI_TEXTURED, ICON, x0 + 8, y + 4, 0, 0, 48, 48, 48, 48);
+            y += 60;
+            for (String[] line : about()) {
+                g.text(font, line[0], x0 + 8, y, DIM);
+                g.text(font, line[1], x1 - 8 - font.width(line[1]), y, TEXT);
+                y += 14;
+            }
         }
         g.disableScissor();
 

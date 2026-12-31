@@ -31,6 +31,7 @@ final class GlassMenu {
     /** Set when the menu cannot load; the game test sets it to check the fallback. */
     static boolean broken;
     private static boolean running;
+    private static String icon = "";
 
     static boolean running() {
         return running;
@@ -51,6 +52,20 @@ final class GlassMenu {
             MetalRT.LOG.warn("No Liquid Glass menu, using the plain one", e);
             broken = true;
         }
+    }
+
+    /** The Swift library cannot read the jar, so About gets the icon as a file. */
+    private static String icon() {
+        if (!icon.isEmpty()) return icon;
+        try (InputStream in = GlassMenu.class.getResourceAsStream("/assets/metalrt/icon.png")) {
+            Path file = Files.createTempFile("metalrt-icon", ".png");
+            file.toFile().deleteOnExit();
+            Files.copy(in, file, StandardCopyOption.REPLACE_EXISTING);
+            icon = file.toString();
+        } catch (Exception e) {
+            MetalRT.LOG.warn("No icon for the About page", e);
+        }
+        return icon;
     }
 
     static boolean open(String emergency, boolean ask) {
@@ -120,6 +135,8 @@ final class GlassMenu {
             advisable.add(json);
         });
         state.add("advisable", advisable);
+        state.addProperty("icon", icon());
+        state.add("about", gson.toJsonTree(SettingsScreen.about()));
         return state.toString();
     }
 }

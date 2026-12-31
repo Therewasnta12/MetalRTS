@@ -27,6 +27,9 @@ public class RtGameTest implements FabricClientGameTest {
         context.waitTicks(2);
         if (Config.chosen("enabled") == before) throw new AssertionError("Y did not toggle ray tracing");
         context.getInput().pressKey(InputConstants.KEY_Y);
+        for (String[] line : SettingsScreen.about()) {
+            if (line[1].isBlank() || line[1].contains("$")) throw new AssertionError("About has no " + line[0]);
+        }
         context.getInput().pressKey(InputConstants.KEY_I);
         context.waitTicks(20);
         context.runOnClient(mc -> {

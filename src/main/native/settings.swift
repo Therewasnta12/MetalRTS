@@ -20,6 +20,8 @@ struct Snapshot: Decodable {
     let settings: [Setting]
     let preset: String
     let advisable: [Candidate]
+    let icon: String
+    let about: [[String]]
 }
 
 /// Asks Apple's on-device model what to switch off, or with `boost` which optimizations to switch on. The schema only lets it answer with keys from the list.
@@ -47,6 +49,8 @@ func advise(boost: Bool, preset: String, candidates all: [Candidate], labels: [S
     var ask = false  // only the recommended or manual question
     var preset = ""
     var advisable: [Candidate] = []
+    var icon: NSImage?
+    var about: [[String]] = []
     var thinking = false  // the on-device model is answering
     var settings: [Setting] = []
     var values: [String: Int] = [:]
@@ -56,7 +60,7 @@ func advise(boost: Bool, preset: String, candidates all: [Candidate], labels: [S
     var opened: String?  // the drop-down that was just opened
     var events: [String] = []  // clicks Java has not polled yet
 
-    var sections: [String] { settings.map(\.section).reduce(into: []) { if $0.last != $1 { $0.append($1) } } }
+    var sections: [String] { settings.map(\.section).reduce(into: []) { if $0.last != $1 { $0.append($1) } } + ["About"] }
 
     var found: [(section: String, settings: [Setting])] {
         sections.compactMap { name in
@@ -73,6 +77,8 @@ func advise(boost: Bool, preset: String, candidates all: [Candidate], labels: [S
         ask = new.ask
         preset = new.preset
         advisable = new.advisable
+        about = new.about
+        if icon == nil { icon = NSImage(contentsOfFile: new.icon) }
         settings = new.settings
         values = Dictionary(uniqueKeysWithValues: new.settings.map { ($0.key, $0.value) })
         return true
@@ -194,6 +200,23 @@ struct Row: View {
     }
 }
 
+struct About: View {
+    let model: Model
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if let icon = model.icon {
+                Image(nsImage: icon).resizable().frame(width: 96, height: 96).accessibilityLabel("MetalRTS icon")
+            }
+            ForEach(model.about, id: \.self) { line in
+                LabeledContent(line[0], value: line[1]).textSelection(.enabled)
+            }
+        }
+        .padding(20).frame(maxWidth: .infinity)
+        .glassEffect(.clear, in: .rect(cornerRadius: 18))
+    }
+}
+
 struct ModeChooser: View {
     let model: Model
     let done: () -> Void
@@ -286,6 +309,7 @@ struct SettingsView: View {
                             ForEach(groups, id: \.section) { group in
                                 if all { Text(group.section).font(.headline).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.top, 6) }
                                 ForEach(group.settings) { Row(s: $0, model: model).id($0.key) }
+                                if group.section == "About" { About(model: model) }
                             }
                         }
                         .padding(.horizontal, 16).padding(.vertical, 6)
