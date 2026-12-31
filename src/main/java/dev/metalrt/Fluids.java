@@ -3,6 +3,7 @@ package dev.metalrt;
 
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.entity.Entity;
@@ -22,6 +23,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 
 /** Notices things entering water and lava, and hands the resulting impacts to the shader. Pictures only: no gameplay. */
 final class Fluids {
@@ -111,6 +113,31 @@ final class Fluids {
             vanished(t.getValue());
             return true;
         });
+        shore();
+    }
+
+    /** Waves beating on a bank: now and then one near the viewer throws spray up onto the land. */
+    private static void shore() {
+        // never more than half the slots, so real impacts keep theirs
+        if (!Config.on("waterImpact") || !Config.on("waterSplash") || Config.get("waveHeight") == 0
+                || EVENTS_ALIVE.size() >= EVENTS[quality()] / 2) return;
+        ThreadLocalRandom random = ThreadLocalRandom.current();
+        BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
+        for (int n = 0; n < 96; n++) {
+            at.set(eyeX + random.nextDouble(-16, 16), eyeY - random.nextDouble(8), eyeZ + random.nextDouble(-16, 16));
+            FluidState f = level.getFluidState(at);
+            if (!f.is(FluidTags.WATER) || !f.isSource()) continue;
+            Direction d = Direction.Plane.HORIZONTAL.getRandomDirection(level.getRandom());
+            BlockPos bank = at.relative(d);
+            // open sky, a bank one block high, and enough water behind to raise a wave
+            if (!level.getBlockState(at.above()).isAir() || !level.getBlockState(bank).isFaceSturdy(level, bank, Direction.UP)
+                    || !level.getBlockState(bank.above()).isAir() || level.getBrightness(LightLayer.SKY, at.above()) < 8
+                    || !level.getFluidState(at.relative(d.getOpposite(), 3)).is(FluidTags.WATER)) continue;
+            double height = random.nextDouble(0.5, 1.1) * Config.pct("waveHeight");
+            add(WATER, at.getX() + 0.5 + d.getStepX() * 0.5, at.getY() + 1, at.getZ() + 0.5 + d.getStepZ() * 0.5,
+                    new Impact(0.25, height, 0.8, 0.03, 0.6, 0, 0), d.getStepX(), d.getStepZ());
+            return;
+        }
     }
 
     private static double distance(double x, double y, double z) {

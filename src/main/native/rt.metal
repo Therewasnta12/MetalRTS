@@ -601,7 +601,7 @@ static float vnoise(float2 p, int2 cells, float2 drift) {
 static float waveHeight(float2 p, float t, float dist, int layers, thread float& crash) {
     constexpr int2 cells[5] = {int2(44, 23), int2(27, 49), int2(101, 79), int2(167, 211), int2(389, 331)};
     constexpr float A[5] = {0.36, 0.28, 0.13, 0.06, 0.025};
-    constexpr float2 speed[5] = {float2(1.3, 0.5), float2(-0.6, -1.2), float2(-1.4, 0.9), float2(0.8, 1.5),
+    constexpr float2 speed[5] = {float2(2.3, 0.9), float2(-1.1, -2.2), float2(-1.4, 0.9), float2(0.8, 1.5),
                                  float2(-1.1, -0.7)};
     p += (float2(vnoise(p, int2(19, 23), t * float2(0.02, 0.01)), vnoise(p, int2(29, 17), t * float2(-0.01, 0.02)))
           - 0.5) * 11;
@@ -847,7 +847,7 @@ kernel void waveKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration
         }
         float t = u.p6.z;
         float wind = vnoise(world, int2(229, 211), float2(t * 1.1, t * 0.4)) - vnoise(world, int2(173, 193), float2(-t * 0.5, -t * 0.9));
-        vel = s.y + (16 * (sum - 4 * height) / (CELL * CELL) + wind * 2.2) * dt;
+        vel = s.y + (16 * (sum - 4 * height) / (CELL * CELL) + wind * 4.5) * dt;
         for (int i = 0; i < int(u.p10.z); i++) {
             float4 m = u.imp[i];
             vel -= m.z * exp(-length_squared(rel - m.xy) / (m.w * m.w)) * 60 * dt;
@@ -2302,7 +2302,10 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
             float3 left = exp(-float3(0.22, 0.055, 0.04) * under * u.p12.z);
             // the water's own glow comes from the sky, so it goes down with the daylight
             float3 glow = float3(0.004, 0.030, 0.040) * (0.3 * saturate(luma(u.skyLight.rgb)) + 2 * luma(u.sunColor.rgb) * r.a);
-            c = toDisplay(toLinear(c) * left + glow * (1 - left));
+            // the water's own body hides what is under it, more with depth, or shallows look like air
+            float body = saturate(u.p12.z) * (0.4 + 0.45 * (1 - exp(-under * 0.6)));
+            float3 deepColor = float3(0.012, 0.085, 0.14) * (0.08 + 0.92 * saturate(luma(u.skyLight.rgb)));
+            c = toDisplay(mix(toLinear(c) * left + glow * (1 - left), deepColor, body));
         }
         if (!exact && !glowing && u.p1.y > 0.5 && u.sunColor.w > 0.5) {
             // p1.w is the direct light's share of the picture at full sun; dimmer lights take less of it
