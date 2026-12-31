@@ -709,7 +709,7 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         if (night) {
             int phase = probe.getValue(EnvironmentAttributes.MOON_PHASE, partialTick).index();
             double lit = Math.abs(4 - phase) / 4.0;  // 1 full, 0 new
-            double i = rise * clear * (0.25 + 0.75 * lit) * Config.pct("moonLight");
+            double i = rise * clear * (0.25 + 0.25 * lit) * Config.pct("moonLight");
             r = (float) (0.08 * i);
             g = (float) (0.11 * i);
             b = (float) (0.18 * i);

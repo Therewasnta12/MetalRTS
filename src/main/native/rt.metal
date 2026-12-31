@@ -78,7 +78,7 @@ static float3 filmic(float3 c) { return 1 - exp(-c); }
 
 // The eye adapts: twilight is thousands of times fainter than noon but must not look black.
 static float exposure(constant Cine& k) {
-    constexpr float at[7] = {-0.30, -0.20, -0.12, -0.05, 0.02, 0.15, 0.50}, stops[7] = {8.9, 8.8, 8.3, 6.6, 4.9, 3.9, 3.4};
+    constexpr float at[7] = {-0.30, -0.20, -0.12, -0.05, 0.02, 0.15, 0.50}, stops[7] = {7.9, 7.8, 7.3, 6.6, 4.9, 3.9, 3.4};
     float s = stops[0];
     for (int i = 0; i < 6; i++) s = mix(s, stops[i + 1], saturate((k.sun.y - at[i]) / (at[i + 1] - at[i])));
     return exp2(s) * k.sky.w;
