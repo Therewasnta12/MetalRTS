@@ -18,10 +18,18 @@ struct MrtOut {
     float shade;           // vanilla's face shade and corner darkening, already in color
 };
 
+struct Sway {
+    float time;    // seconds, wrapping every 20 pi
+    float amount;  // blocks a tip moves; 0 keeps plants still
+};
+
+constant uint kPlantGrid = 512;  // Plants.GRID
+
 vertex MrtOut mrt_vs(uint vid [[vertex_id]], uint iid [[instance_id]], device const uint2* list [[buffer(0)]],
                      constant float4x4& projection [[buffer(1)]], constant float4x4& modelView [[buffer(2)]],
                      constant MrtFrame& frame [[buffer(4)]], device const uint* arena [[buffer(5)]],
-                     device const uint2* sprites [[buffer(8)]]) {
+                     device const uint2* sprites [[buffer(8)]], constant Sway& sway [[buffer(24)]],
+                     device const uchar* plants [[buffer(25)]]) {
     MrtOut out = {};
     out.position = float4(0, 0, 2, 1);
     uint quad = vid >> 2;
@@ -35,6 +43,23 @@ vertex MrtOut mrt_vs(uint vid [[vertex_id]], uint iid [[instance_id]], device co
     int3 secOff = int3(int(entry.y << 17) >> 24, int(entry.y << 9) >> 24, int(entry.y << 1) >> 24);
     int3 secPos = ((frame.camBlock.xyz >> 4) + secOff) << 4;
     float3 world = c.pos + float3(secPos - frame.camBlock.xyz) - frame.camFrac.xyz;
+    if (sway.amount > 0 && tier != 0u) {  // the first tier only holds faces of full blocks
+        // the opposite corner gives the sprite's middle and the quad's foot
+        TerrainCorner o = terr_decode(arena, sprites, tier, entry.x, quad, corner ^ 2u);
+        uint2 cell = min(uint2((c.uv + o.uv) * 0.5 * kPlantGrid), kPlantGrid - 1);
+        uint kind = plants[cell.y * kPlantGrid + cell.x];
+        // roots stand still; the upper half of a two-block plant carries on from the tip of the lower
+        float weight = kind == 0 ? 0.0 : max(c.pos.y - o.pos.y, 0.0) + (kind == 2 ? 1.0 : 0.0);
+        if (weight > 0) {
+            // phase from the place in the world, whole waves per 1024 blocks so the wrap does not show
+            float2 at = float2(secPos.xz & 1023) + c.pos.xz;
+            float k = 6.2831853 / 1024;
+            float2 wave = float2(sin(sway.time * 1.7 + dot(at, float2(97, 61) * k)),
+                                 sin(sway.time * 2.3 + dot(at, float2(-53, 113) * k)));
+            float gust = 0.7 + 0.3 * sin(sway.time * 0.5 + dot(at, float2(11, 7) * k));
+            world.xz += wave * gust * sway.amount * weight;
+        }
+    }
     out.position = projection * (modelView * float4(world, 1));
     out.color = half4(half3(c.rgb), half(c.alpha));
     out.lightUV = half2(kLightmapLut[c.light & 0xFFu]);

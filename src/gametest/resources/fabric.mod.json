@@ -6,6 +6,6 @@
   "entrypoints": {
     "fabric-client-gametest": ["dev.metalrt.AcousticGameTest", "dev.metalrt.RtGameTest", "dev.metalrt.BenchGameTest",
       "dev.metalrt.CineGameTest", "dev.metalrt.BloodGameTest",
-      "dev.metalrt.ColourLightGameTest"]
+      "dev.metalrt.ColourLightGameTest", "dev.metalrt.SwayGameTest"]
   }
 }
