@@ -309,6 +309,9 @@ static bool prepare(Fresh &f, id<MTLBuffer> verts, id<MTLBuffer> indices) {
         geo.opaque = YES;
         MTLPrimitiveAccelerationStructureDescriptor *desc = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
         desc.geometryDescriptors = @[ geo ];
+        // chunks arrive in batches: the fast builder cuts the large builds to under half and the memory to half,
+        // with no measured change in trace time on these small sections
+        desc.usage = MTLAccelerationStructureUsagePreferFastBuild;
         MTLAccelerationStructureSizes sizes = [gDevice accelerationStructureSizesWithDescriptor:desc];
         f.blas.accel[kind] = [gDevice newAccelerationStructureWithSize:sizes.accelerationStructureSize];
         if (!f.blas.accel[kind]) return false;
@@ -459,6 +462,7 @@ static void buildScene(id<MTLCommandBuffer> cb) {
         }
         sample("count.blasBuilt", targets.count), sample("count.instances", used.count);
         sample("count.sections", next.size());
+        if (!fresh.empty()) sample("count.quadsBuilt", floats / 12);
         sample("count.tris.solid", quads[0] * 2), sample("count.tris.glass", quads[1] * 2), sample("count.tris.water", quads[2] * 2);
         sample("mem.blas.MB", blasBytes / 1048576), sample("mem.tlas.MB", accel.allocatedSize / 1048576.0);
         sample("mem.scratch.MB", (scratch.length + topScratch.length) / 1048576.0);
@@ -507,6 +511,7 @@ static id<MTLAccelerationStructure> buildEntities(id<MTLCommandBuffer> cb) {
     geo.opaque = YES;
     MTLPrimitiveAccelerationStructureDescriptor *desc = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
     desc.geometryDescriptors = @[ geo ];
+    desc.usage = MTLAccelerationStructureUsagePreferFastBuild;  // rebuilt every frame
     MTLAccelerationStructureSizes sizes = [gDevice accelerationStructureSizesWithDescriptor:desc];
     id<MTLAccelerationStructure> accel = [gDevice newAccelerationStructureWithSize:sizes.accelerationStructureSize];
     id<MTLBuffer> scratch = [gDevice newBufferWithLength:sizes.buildScratchBufferSize options:MTLResourceStorageModePrivate];
@@ -1478,6 +1483,7 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         if (gPending && refreshMaterials()) gPending = false;
         bool building = gPending || !gEntityVerts.empty() || !placeholder;
         id<MTLCommandBuffer> build = building ? [gQueue commandBuffer] : nil;
+        bool scene = gPending;
         if (gPending) buildScene(build);
         if (!gAccel) {
             [build commit];
@@ -1499,11 +1505,16 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         // still waited for when nothing was built: an earlier frame may have built and then been skipped
         uint64_t built = building ? ++gEventValue : gEventValue;
         [build encodeSignalEvent:gEvent value:built];
-        if (gProfile && build)
+        if (gProfile && build) {
+            const char *kind = scene ? "accel.build.terrain" : "accel.build.entities";
+            double committed = now();
             [build addCompletedHandler:^(id<MTLCommandBuffer> done) {
-                sample("accel.build", (done.GPUEndTime - done.GPUStartTime) * 1000);
+                double ms = (done.GPUEndTime - done.GPUStartTime) * 1000;
+                sample("accel.build", ms), sample(kind, ms);
+                sample("accel.queued", done.GPUStartTime * 1000 - committed);
             }];
-        [build commit];
+            [build commit];
+        } else [build commit];
 
         Frame &f = gFrames[gFrame = (gFrame + 1) % 3];
         // maxed settings can be very slow: skip the effect for this frame rather than switching it off for good
