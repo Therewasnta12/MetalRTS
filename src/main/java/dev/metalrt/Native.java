@@ -59,12 +59,11 @@ final class Native {
 
 
     /** A pipeline for MetalRender's opaque terrain that also notes each pixel's vanilla light; 0 if it cannot be built. */
-    static native long terrainPipeline(long colorTexture, String source);
+    static native long terrainPipeline(long colorTexture, String source, boolean translucent);
 
-    static native void bindRecord(long encoder, long colorTexture);
 
     /** What the terrain pipeline's vertex stage sways plants by. plants: a new Plants map, or null to keep the last. */
-    static native void bindSway(long encoder, float seconds, float amount, ByteBuffer plants);
+    static native void bindTerrain(long encoder, float[] values, ByteBuffer plants);
 
     static native float gpuMillis();
 

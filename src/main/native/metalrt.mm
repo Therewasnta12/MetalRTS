@@ -1187,27 +1187,22 @@ extern "C" JNIEXPORT void JNICALL JNI(restore)(JNIEnv *, jclass, jlong mrContext
 
 static id<MTLBuffer> gPlants;
 
-extern "C" JNIEXPORT void JNICALL JNI(bindSway)(JNIEnv *env, jclass, jlong encoder, jfloat seconds, jfloat amount,
-                                                jobject plants) {
+extern "C" JNIEXPORT void JNICALL JNI(bindTerrain)(JNIEnv *env, jclass, jlong encoder, jfloatArray values, jobject plants) {
     id<MTLRenderCommandEncoder> enc = (__bridge id<MTLRenderCommandEncoder>)(void *)encoder;
     if (plants) gPlants = [(NSObject *)enc.device mr_newBufferWithBytes:env->GetDirectBufferAddress(plants)
                                                                  length:env->GetDirectBufferCapacity(plants)
                                                                 options:MTLResourceStorageModeShared];
-    float sway[2] = {seconds, amount};
-    [enc setVertexBytes:sway length:sizeof(sway) atIndex:24];
+    float terrain[6];  // struct Terrain in record.metal
+    env->GetFloatArrayRegion(values, 0, 6, terrain);
+    if (!gAccel) terrain[2] = 0;  // no structure yet, so no composite this frame: MetalRender lights it
+    [enc setVertexBytes:terrain length:sizeof(terrain) atIndex:24];
+    [enc setFragmentBytes:terrain length:sizeof(terrain) atIndex:24];
     [enc setVertexBuffer:gPlants offset:0 atIndex:25];
 }
 
 // Emergency Mode: give the memory back. Pipelines and queues stay, so switching on again is immediate.
-// Exclusive lighting: what record.metal notes per pixel while MetalRender draws the terrain.
-static id<MTLBuffer> gRecord;
-
-static id<MTLBuffer> recordFor(id<MTLDevice> device, NSUInteger w, NSUInteger h) {
-    if (gRecord.length != w * h * 4) gRecord = [device newBufferWithLength:w * h * 4 options:MTLResourceStorageModeShared];
-    return gRecord;
-}
-
-extern "C" JNIEXPORT jlong JNICALL JNI(terrainPipeline)(JNIEnv *env, jclass, jlong colorHandle, jstring source) {
+extern "C" JNIEXPORT jlong JNICALL JNI(terrainPipeline)(JNIEnv *env, jclass, jlong colorHandle, jstring source,
+                                                          jboolean translucent) {
     @autoreleasepool {
         id<MTLTexture> color = (__bridge id<MTLTexture>)(void *)colorHandle;
         const char *src = env->GetStringUTFChars(source, nullptr);
@@ -1216,22 +1211,20 @@ extern "C" JNIEXPORT jlong JNICALL JNI(terrainPipeline)(JNIEnv *env, jclass, jlo
         env->ReleaseStringUTFChars(source, src);
         MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
         d.vertexFunction = [ours newFunctionWithName:@"mrt_vs"];
-        d.fragmentFunction = [ours newFunctionWithName:@"mrt_terrain"];
+        d.fragmentFunction = [ours newFunctionWithName:translucent ? @"mrt_translucent" : @"mrt_terrain"];
         d.colorAttachments[0].pixelFormat = color.pixelFormat;
+        if (translucent) {
+            d.colorAttachments[0].blendingEnabled = YES;
+            d.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+            d.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            d.colorAttachments[0].writeMask = MTLColorWriteMaskAll & ~MTLColorWriteMaskAlpha;
+        }
         d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
         id<MTLRenderPipelineState> pipe = d.vertexFunction && d.fragmentFunction
                 ? [color.device newRenderPipelineStateWithDescriptor:d error:&error] : nil;
         if (!pipe) fprintf(stderr, "MetalRT: no terrain pipeline: %s\n", error.localizedDescription.UTF8String ?: "function missing");
         return (jlong)(__bridge_retained void *)pipe;  // kept for the life of the game
     }
-}
-
-extern "C" JNIEXPORT void JNICALL JNI(bindRecord)(JNIEnv *, jclass, jlong encoder, jlong colorHandle) {
-    id<MTLRenderCommandEncoder> enc = (__bridge id<MTLRenderCommandEncoder>)(void *)encoder;
-    id<MTLTexture> color = (__bridge id<MTLTexture>)(void *)colorHandle;
-    uint32_t size[2] = {(uint32_t)color.width, (uint32_t)color.height};
-    [enc setFragmentBuffer:recordFor(color.device, color.width, color.height) offset:0 atIndex:20];
-    [enc setFragmentBytes:size length:sizeof(size) atIndex:21];
 }
 
 extern "C" JNIEXPORT jboolean JNICALL JNI(release)(JNIEnv *, jclass) {
@@ -1266,7 +1259,6 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(release)(JNIEnv *, jclass) {
         gTrans = gMulti = gSkyView = gSkyMap = gNoise = gWeather = gSkyOut = gCloudShade = gRoof = nil;
         for (int i = 0; i < 2; i++) gCloud[i] = gCloudDist[i] = gFog[i] = nil;
         gStreak = 0;
-        gRecord = nil;
         gSun = nil;
         dropDenoiser();
         gScaler = nil;
@@ -1567,8 +1559,6 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
             for (int i = 0; i < 6; i++) [keep addObject:gGuide[i]];
             [keep addObject:gDenoised], [keep addObject:gMerged];
         }
-        id<MTLBuffer> record = recordFor(color.device, color.width, color.height);
-        [keep addObject:record];
         [f.resident removeAllAllocations];
         for (id<MTLAllocation> a in keep) [f.resident addAllocation:a];
         [f.resident addAllocation:f.constants];
@@ -1688,7 +1678,6 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
             run(enc, f, @"blurKernel", gBloom[0], @[ gBloom[0], gBloom[1] ], 0);
             run(enc, f, @"blurKernel", gBloom[0], @[ gBloom[1], gBloom[0] ], 1);
         }
-        [gTable setAddress:record.gpuAddress atIndex:13];
         sortTiles(enc, f, @"compositeTilesKernel", @[ gGeom[cur], gOut, gSpecGeom[cur] ?: gPlain ], gOut);
         NSArray *layers = @[ gColor, l, r, gGeom[cur], gMat, gBloom[0], gOut, gDepth, gField, spec, gSpecGeom[cur] ?: gPlain,
             fog ? gFog[cur] : gPlain, shade, cloud, cloudDist, skyView, roof, skyMap,
@@ -1696,12 +1685,6 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         runTiles(enc, f, @"compositeKernel", 0, gOut, layers);
         runTiles(enc, f, @"compositeLeanKernel", 1, gOut, layers);
         runTiles(enc, f, @"compositeWaterKernel", 2, gOut, layers);
-        // next frame's terrain starts from nothing
-        [enc barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageBlit
-                     visibilityOptions:MTL4VisibilityOptionDevice];
-        [enc fillBuffer:record range:NSMakeRange(0, record.length) value:0];
-        [enc barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageDispatch
-                     visibilityOptions:MTL4VisibilityOptionDevice];
         id<MTLTexture> smooth = camera || falls ? gFinal : gWorld[cur];  // interpolation needs the finished picture in gWorld
         bool usable = moving && !fresh && u[INFO] < 0.5f;
         bool debugInterp = (int)u[DEBUG_VIEW] == 7;

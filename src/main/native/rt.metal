@@ -2007,7 +2007,6 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
                             constant Fluids& fluids [[buffer(9)]],
                             texture2d<float, access::sample> sunFine [[texture(19)]],
                             texture2d<float, access::read> specFull [[texture(18)]],  // by MetalFX
-                            const device uint* record [[buffer(13)]],
                             instance_acceleration_structure accel [[buffer(1)]], const device Quad* quads [[buffer(3)]],
                             const device uint* tiles [[buffer(10)]], uint2 group [[threadgroup_position_in_grid]],
                             uint2 local [[thread_position_in_threadgroup]]) {
@@ -2267,7 +2266,7 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
                 c += dot(day, float3(0.3333)) * rings(p.xz + u.p6.xy, u.p6.z, k.fall.x).z * 0.25 * wet * (1 - dist / 20);
         }
         // exclusive lighting: this pixel is terrain we saw being drawn, so take vanilla's light out and put ours in
-        // A fall is no waterPx, and writes no depth: the record and depth here are the wall's behind it. Relighting
+        // A fall is no waterPx, and writes no depth: the light and depth here are the wall's behind it. Relighting
         // the blended colour by that wall's light makes a fall in the dark glow, up to three times as bright.
         bool fall = false;
         if (!waterPx && tag > 1.5 && tag < 2.5 && abs(nearGeom.y) < 1) {
@@ -2276,18 +2275,18 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
             float t = dot(face, sample_) / min(dot(face, ray_), -0.02);
             fall = t > 0 && (dist < 0 || t < dist - 0.05);
         }
-        uint key = u.p13.y > 0.5 && !waterPx && !fall && tag < 3.5 ? record[id.y * out.get_width() + id.x] : 0;
-        bool exact = key != 0 && abs(int(key >> 16) - int(as_type<uint>(d) >> 16)) <= 1;
+        uint key = uint(round(src.a * 255));  // record.metal's; everything else drawn is opaque
+        bool exact = u.p13.y > 0.5 && !waterPx && !fall && tag < 3.5 && key < 254 && !isSky(d);
         float3 vanilla = c;
         if (exact) {
-            // shortcut: depths within ~1% match, so something flat lying on terrain takes its light; store more depth bits if it shows
-            float3 van = float3((key >> 10) & 31, (key >> 5) & 31, key & 31) / 31;
+            // shortcut: translucent particles in front raise alpha, so the light reads as brighter; needs their coverage to undo
+            float van = float(key >> 1) / 126;
             // under the sky, shadows are as strong as the slider says; elsewhere only what the rays see gets sun
-            float seen = key & 0x8000 ? mix(1.0, r.a, saturate(u.p1.w)) : r.a;
+            float seen = key & 1 ? mix(1.0, r.a, saturate(u.p1.w)) : r.a;
             float direct = u.p1.y > 0.5 ? seen * saturate(1.5 * dot(normalize(nearGeom.xyz), u.sunDir.xyz)) : 0;
             float3 sunlight = u.sunColor.w > 0.5 ? u.sunColor.rgb * direct * 0.8 : float3(0);
             float3 ours = (u.ambient.rgb + 0.04 + sunlight + l.rgb * u.p1.x * 2) * l.a;
-            float3 lift = 1 / max(van * van, 0.04);
+            float lift = 1 / max(van * van, 0.04);
             float3 albedo = saturate(c * lift);
             c *= min(min(ours, 1.25) * lift, 3.0);  // capped: particles and rain sit on this depth too
             // lamp light falls mostly on the block's average colour, as in the normal mode, or dark rooms turn gritty
@@ -2570,7 +2569,7 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
     if (view == 8) c = r.rgb;
     if (view == 5) c = surface ? normalize(g.xyz) * 0.5 + 0.5 : float3(0);
     if (view == 6) c = surface ? m.rgb : float3(0);
-    out.write(float4(saturate(c), src.a), id);
+    out.write(float4(saturate(c), isSky(d) ? src.a : 1), id);  // terrain's alpha held its light
 }
 template [[host_name("compositeKernel")]] kernel decltype(composite<false, false>) composite<false, false>;
 template [[host_name("compositeWaterKernel")]] kernel decltype(composite<false, true>) composite<false, true>;

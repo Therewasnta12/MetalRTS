@@ -44,8 +44,8 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
     private final Matrix4f viewProj = new Matrix4f(), prevViewProj = new Matrix4f();
     private final double[] prevCamera = new double[3];
     private SiliconRTSKit.Camera frame;
-    private Long terrainPipeline;
-    private boolean recorded, wasRecorded;
+    private final Long[] terrainPipelines = new Long[2];  // opaque, translucent
+    private boolean unlit, wasUnlit;
     private byte[] shaders;
     private boolean failed, historyValid;
     private int relitFrames; // frames left with a short lighting memory
@@ -441,38 +441,46 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
     @Override
     public void frameBegin(SiliconRTSKit.Camera ctx) {
         frame = ctx;
-        recorded = false;
+        unlit = false;
     }
 
     private static boolean exclusiveLight() {
         return Config.on("exclusive") && Config.on("lamps") && Config.on("giOn") && Config.get("shadows") != 0;
     }
 
-    /** Our terrain pipeline: it sways plants, and lets the composite take vanilla's light out for exclusive lighting. */
+    /**
+     * Our terrain pipelines: the opaque one sways plants, and leaves MetalRender's light out for exclusive lighting.
+     * The translucent one only keeps what the opaque one put in alpha.
+     */
     @Override
-    public long terrainPipeline() {
-        if (!exclusiveLight() && !Config.on("plantSway") || !mesher.hasScene || !isActive()) return 0;
+    public long terrainPipeline(boolean translucent) {
+        if (translucent ? !unlit : !exclusiveLight() && !Config.on("plantSway") || !mesher.hasScene || !isActive()) return 0;
+        int i = translucent ? 1 : 0;
         try {
-            if (terrainPipeline == null) terrainPipeline = Native.terrainPipeline(SiliconRTSKit.colorTexture(), SiliconRTSKit.recordSource());
-            return terrainPipeline;
+            if (terrainPipelines[i] == null) terrainPipelines[i] = Native.terrainPipeline(SiliconRTSKit.colorTexture(), SiliconRTSKit.recordSource(), translucent);
+            return terrainPipelines[i];
         } catch (Throwable t) {
-            terrainPipeline = 0L;  // MetalRender's own pipeline stays in use
+            terrainPipelines[i] = 0L;  // MetalRender's own pipeline stays in use
             LOG.error("MetalRT terrain pipeline unavailable", t);
             return 0;
         }
     }
 
     @Override
-    public void terrainEncoder(long encoder) {
-        if (terrainPipeline() == 0) return;
-        try {
-            Native.bindRecord(encoder, SiliconRTSKit.colorTexture());
-            float seconds = (float) (System.nanoTime() / 1e9 % (20 * Math.PI));
-            Native.bindSway(encoder, seconds, Config.on("plantSway") ? 0.08f : 0, Plants.changed());
-            recorded = exclusiveLight();
-        } catch (ReflectiveOperationException e) {
-            fail(e.toString());
-        }
+    public void terrainEncoder(long encoder, boolean translucent) {
+        if (terrainPipeline(translucent) == 0) return;
+        if (!translucent) unlit = exclusiveLight();
+        float seconds = (float) (System.nanoTime() / 1e9 % (20 * Math.PI));
+        var probe = Minecraft.getInstance().gameRenderer.mainCamera().attributeProbe();
+        float t = frame == null ? 1 : frame.partialTick();  // ray tracing can become ready in the middle of a frame
+        Native.bindTerrain(encoder, new float[] {seconds, Config.on("plantSway") ? 0.08f : 0, unlit ? mesher.reach : 0,
+                grey(probe.getValue(EnvironmentAttributes.AMBIENT_LIGHT_COLOR, t)),
+                grey(probe.getValue(EnvironmentAttributes.SKY_LIGHT_COLOR, t)) * probe.getValue(EnvironmentAttributes.SKY_LIGHT_FACTOR, t),
+                grey(probe.getValue(EnvironmentAttributes.BLOCK_LIGHT_TINT, t))}, Plants.changed());
+    }
+
+    private static float grey(org.joml.Vector3fc c) {
+        return 0.2126f * c.x() + 0.7152f * c.y() + 0.0722f * c.z();
     }
 
     @Override
@@ -606,8 +614,8 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         // sleeping, /time or a portal: shadows from another sun must not be blended in
         // the clock angle, not the light direction: that flips at every dusk and matches between noon and midnight
         if (level != prevLevel || Math.abs(Math.IEEEremainder(sun.clock - prevSun, Math.PI * 2)) > 0.06) historyValid = false;
-        if (recorded != wasRecorded) historyValid = false;  // never blend the two kinds of lighting
-        wasRecorded = recorded;
+        if (unlit != wasUnlit) historyValid = false;  // never blend the two kinds of lighting
+        wasUnlit = unlit;
         prevLevel = level;
         prevSun = sun.clock;
 
@@ -657,7 +665,7 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         put(probe.getValue(EnvironmentAttributes.BLOCK_LIGHT_TINT, ctx.partialTick()), 1);
         put(probe.getValue(EnvironmentAttributes.AMBIENT_LIGHT_COLOR, ctx.partialTick()), 1);
         put(Config.get("restLight"), Config.get("glassRefl"), Config.pct("waterDepth") * 8, Config.get("reflDenoise"));
-        put(Config.on("mfxDenoise") ? 1 : 0, recorded ? 1 : 0, Config.on("lightFalloff") ? 1 : 0,
+        put(Config.on("mfxDenoise") ? 1 : 0, unlit ? 1 : 0, Config.on("lightFalloff") ? 1 : 0,
                 level.dimensionType().hasSkyLight() ? 1 : 0);
         prevCleanViewProj.set(cleanViewProj);
 

@@ -230,12 +230,14 @@ public class RtGameTest implements FabricClientGameTest {
                     "fill 6 -60 4 8 -58 4 minecraft:glass", "setblock -7 -60 10 minecraft:glowstone",
                     "summon minecraft:cow 1 -60 8 {NoAI:1b}", "fill 9 -61 8 12 -61 14 minecraft:lava",
                     "fill 20 -61 0 30 -56 10 minecraft:deepslate hollow", "setblock 25 -60 8 minecraft:torch",
+                    "fill 21 -61 1 23 -61 4 minecraft:water", "fill 21 -62 1 23 -62 4 minecraft:white_concrete",
+                    "fill 26 -60 3 28 -58 3 minecraft:blue_stained_glass", "fill 26 -60 1 28 -58 1 minecraft:white_concrete",
                     "tp @a 0 -57 -4 0 24"}) {
                 server.runCommand(c);
             }
             context.waitTicks(200);
             for (var view : new String[][] {{"day", "3000", "0 -57 -4 0 24"}, {"far", "6000", "0 -45 -40 0 20"},
-                    {"cave", "6000", "22 -58 2 -60 20"}, {"night", "18000", "0 -57 -4 0 24"}}) {
+                    {"cave", "6000", "22 -58 2 -60 20"}, {"pool", "6000", "25 -57 9 150 30"}, {"pane", "6000", "26 -58 8 -170 10"}, {"night", "18000", "0 -57 -4 0 24"}}) {
                 server.runCommand("time set " + view[1]);
                 server.runCommand("tp @a " + view[2]);
                 for (int mode = 0; mode < 3; mode++) {

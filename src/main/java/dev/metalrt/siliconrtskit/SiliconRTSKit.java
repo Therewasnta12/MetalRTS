@@ -30,11 +30,11 @@ public final class SiliconRTSKit {
 
         void frameEnd();
 
-        /** Pipeline that replaces the renderer's opaque terrain one; 0 keeps the renderer's. */
-        long terrainPipeline();
+        /** Pipeline that replaces the renderer's opaque or translucent terrain one; 0 keeps the renderer's. */
+        long terrainPipeline(boolean translucent);
 
-        /** The renderer's opaque terrain encoder, ready for extra bindings. */
-        void terrainEncoder(long encoder);
+        /** The renderer's terrain encoder, ready for extra bindings. */
+        void terrainEncoder(long encoder, boolean translucent);
     }
 
     /** The camera the renderer draws this frame with. modelView is passed on, not copied. */
@@ -63,12 +63,12 @@ public final class SiliconRTSKit {
 
             @Override
             public long terrainPipelineOverride(int pass) {
-                return pass == PASS_OPAQUE ? host.terrainPipeline() : 0;
+                return pass == PASS_OPAQUE || pass == PASS_TRANSLUCENT ? host.terrainPipeline(pass == PASS_TRANSLUCENT) : 0;
             }
 
             @Override
             public void onTerrainEncoder(long encoder, int pass, int width, int height) {
-                if (pass == PASS_OPAQUE) host.terrainEncoder(encoder);
+                if (pass == PASS_OPAQUE || pass == PASS_TRANSLUCENT) host.terrainEncoder(encoder, pass == PASS_TRANSLUCENT);
             }
         });
     }
