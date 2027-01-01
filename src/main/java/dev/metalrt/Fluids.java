@@ -31,6 +31,7 @@ final class Fluids {
     private static final int MAX = 16, LAVA_RGB = 0xFF5808;
     // by quality: Low, Medium, High, Ultra. Custom takes the particle slider and the rest from High.
     private static final int[] PARTICLES = { 512, 1500, 3000, 6000 }, EVENTS = { 6, 10, 16, 16 }, RANGE = { 32, 48, 64, 96 };
+    private static final double STIR = 0.015;  // blocks per tick; a floating pig sinks at about 0.024
 
     record Event(double x, double y, double z, int kind, Impact impact, float dirX, float dirZ, float seed, float sky, float block,
                  int drops, float life, long born) {
@@ -42,7 +43,7 @@ final class Fluids {
     /** Where an entity was a tick ago. dry: ticks since it last touched fluid. */
     private static final class Track {
         double x, y, z, dx, dy, dz, fall;
-        int dry;
+        int dry, calm;  // calm: ticks before leaving or bobbing may splash again
         Entity entity;
     }
 
@@ -148,6 +149,7 @@ final class Fluids {
         Track t = TRACKS.get(e.getId());
         boolean wet = surface(e.getX(), e.getY(), e.getZ()) != null, fresh = t == null;
         if (fresh) TRACKS.put(e.getId(), t = new Track());
+        if (t.calm > 0) t.calm--;
         double dx = e.getX() - t.x, dy = e.getY() - t.y, dz = e.getZ() - t.z;
         if (fresh || dx * dx + dy * dy + dz * dz > 36) {  // just appeared, or teleported
             dx = dy = dz = 0;
@@ -157,9 +159,13 @@ final class Fluids {
                 // the fluid may already have slowed it this tick: the tick before knows better
                 boolean before = Math.hypot(Math.hypot(t.dx, t.dy), t.dz) > Math.hypot(Math.hypot(dx, dy), dz);
                 enter(e, e.getX(), e.getY(), e.getZ(), before ? t.dx : dx, before ? t.dy : dy, before ? t.dz : dz, t.fall);
+                t.calm = 10;
+            } else if (dy < -STIR && t.dy >= -STIR) {  // the top of a bob
+                stir(e, t, e.getX(), e.getY(), e.getZ(), dx, dy, dz);
             }
             t.dry = 0;
         } else {
+            if (t.dry == 0 && dy > STIR) stir(e, t, t.x, t.y, t.z, dx, dy, dz);  // on the way out, from where it was
             t.dry++;
         }
         t.entity = e;
@@ -170,6 +176,16 @@ final class Fluids {
         t.dy = dy;
         t.dz = dz;
         t.fall = e.fallDistance;
+    }
+
+    /** Something breaking the water's surface on the way up, or dropping back while still partly out of it. */
+    private static void stir(Entity e, Track t, double x, double y, double z, double dx, double dy, double dz) {
+        double[] s = surface(x, y, z);
+        // never more than half the slots, so real impacts keep theirs
+        if (EVENTS_ALIVE.size() >= EVENTS[quality()] / 2) return;
+        if (t.calm > 0 || s == null || s[0] != WATER || s[1] > y + e.getBbHeight()) return;  // under water: nothing shows
+        t.calm = 10;
+        enter(e, x, y, z, dx, -Math.max(Math.abs(dy), 0.05), dz, 0);  // a floor, or the rings are too faint to see
     }
 
     /** A falling block that turned solid, or an item that burned, before it was ever seen inside the fluid. */
