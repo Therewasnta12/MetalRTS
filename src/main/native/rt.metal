@@ -1057,6 +1057,35 @@ static Surface surfaceAt(constant Uniforms& u, Scene s, constant Cine& k, textur
     return {surf, p, n, v, dist, eps, rough, metal, albedo, foliage};
 }
 
+// A falling anvil is an entity, so no block is found there: give it the placed anvil's metal.
+// EntityShadows puts the u.glassLo.w quads of falling anvils first.
+static void fallingAnvil(constant Uniforms& u, primitive_acceleration_structure entities, depth2d<float, access::read> depthTex, int2 c, float d, thread Surface& at) {
+    if (u.glassLo.w < 0.5) return;
+    float3 rel = unproject(u, (float2(c) + 0.5) / float2(depthTex.get_width(), depthTex.get_height()), d);
+    float dist = length(rel), thick = 0.02 + 0.002 * dist;
+    if (at.dist < dist - 0.05) return;  // water or ice in front keeps its own surface
+    float3 look = rel / dist;
+    intersector<triangle_data> it;
+    it.assume_geometry_type(geometry_type::triangle);
+    it.force_opacity(forced_opacity::opaque);
+    auto h = it.intersect(ray(u.camOff.xyz + look * (dist - thick), look, 0.001, 2 * thick), entities);
+    if (h.type == intersection_type::none || h.primitive_id >= 2 * uint(u.glassLo.w)) return;
+    float3 n = depthNormal(u, depthTex, c, rel, look), a = abs(n);
+    // it never rotates, so its faces are on the axes
+    n = sign(n) * (a.x > a.y && a.x > a.z ? float3(1, 0, 0) : a.y > a.z ? float3(0, 1, 0) : float3(0, 0, 1));
+    at = {};
+    at.surf.hit = true;
+    at.surf.lightmap = 0xF0;  // open sky, no block light to take back
+    at.surf.metal = at.metal = 1;
+    at.surf.rough = at.rough = 0.45;        // as Materials.props
+    at.surf.albedo = at.albedo = float3(0x8F / 255.0);  // as Materials.color
+    at.surf.n = at.n = n;
+    at.v = look;
+    at.dist = dist;
+    at.p = u.camOff.xyz + rel;
+    at.eps = 0.01 + dist * 0.0005;
+}
+
 // How much of the sun's disc is seen: several rays across it, all blocked is umbra, some blocked is penumbra.
 // steady: the same rays every frame and pixel, for a pass that has no noise filter behind it.
 static float sunSeen(constant Uniforms& u, Scene s, primitive_acceleration_structure entities, float3 from, float3 base,
@@ -1129,6 +1158,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
         return;
     }
     Surface at = surfaceAt(u, s, cine, roof, depthTex, c, d);
+    fallingAnvil(u, entities, depthTex, c, d, at);
     Hit surf = at.surf;
     float3 p = at.p, n = at.n, v = at.v, albedo = at.albedo;
     float dist = at.dist, eps = at.eps, rough = at.rough, metal = at.metal;
@@ -1547,8 +1577,10 @@ kernel void sunKernel(constant Uniforms& u [[buffer(0)]], instance_acceleration_
         Surface at;
         bool dull;
         // roughness 1 may be foliage, which is lit in its own way and not marked as such
-        if (!sharedSurface(u, geom, mat, uv, length(unproject(u, uv, d)), at, dull) || at.rough > 0.99)
+        if (!sharedSurface(u, geom, mat, uv, length(unproject(u, uv, d)), at, dull) || at.rough > 0.99) {
             at = surfaceAt(u, s, cine, roof, depthTex, c, d);
+            fallingAnvil(u, entities, depthTex, c, d, at);
+        }
         float3 base = at.p + at.n * at.eps, sd = u.sunDir.xyz;
         uint seed = 0;
         if (at.surf.hit && at.surf.emit > 0) sun = 1;
@@ -1658,6 +1690,7 @@ kernel void reflectKernel(constant Uniforms& u [[buffer(0)]], instance_accelerat
     if (!sharedSurface(u, geom, mat, uv, length(unproject(u, uv, d)), at, dull)) {
         if (dull || skipPixel(u, s, uv, d)) return;
         at = surfaceAt(u, s, cine, roof, depthTex, c, d);
+        fallingAnvil(u, entities, depthTex, c, d, at);
     }
     bool water = at.surf.hit && at.surf.water;
     bool waterOn = water && u.p5.x > 0.5 && u.p5.w < 0.5;
