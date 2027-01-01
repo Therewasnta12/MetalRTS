@@ -291,6 +291,7 @@ struct SettingsView: View {
                     }
                 }
             }
+            .id(model.query)  // a fresh table per search: AppKit crashes diffing flat rows into sections
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
             .safeAreaBar(edge: .bottom) {
