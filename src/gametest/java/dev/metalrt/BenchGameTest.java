@@ -379,6 +379,22 @@ public class BenchGameTest implements FabricClientGameTest {
         if (context.computeOnClient(mc -> mc.level.getFluidState(new net.minecraft.core.BlockPos(-5, 180, 5)).isEmpty()))
             throw new AssertionError("the pools were not built");
         boolean look = "fluid-look".equals(System.getenv("METALRT_BENCH"));  // a few pictures, about a minute
+        // a floating mob splashes as it bobs; a fish far under the surface does not
+        server.runCommand("summon salmon -5 177.2 5 {NoAI:1b}");
+        context.waitTicks(40);
+        int still = context.computeOnClient(mc -> Fluids.total);
+        context.waitTicks(100);
+        if (context.computeOnClient(mc -> Fluids.total) != still) throw new AssertionError("a submerged fish splashed");
+        server.runCommand("summon pig -5 180 5");
+        context.waitTicks(60);
+        int floating = context.computeOnClient(mc -> Fluids.total);
+        context.waitTicks(200);
+        int bobs = context.computeOnClient(mc -> Fluids.total) - floating;
+        System.out.println("IMPACT bobbing pig " + bobs);
+        context.takeScreenshot("fluid-bob");
+        if (bobs < 1) throw new AssertionError("a bobbing pig made no splash");
+        server.runCommand("kill @e[type=!player]");
+        context.waitTicks(200);
         String item = "summon item %s {PickupDelay:32767,Motion:[%s],Item:{id:\"%s\"}}", block = "summon falling_block %s {BlockState:{Name:\"%s\"},Time:1,DropItem:0b,Motion:[%s]}";
         for (int x : new int[] { -6, 6 }) {
             String pool = x < 0 ? "water" : "lava";
@@ -463,9 +479,10 @@ public class BenchGameTest implements FabricClientGameTest {
             context.waitTicks(t == 3 ? 3 : t == 6 ? 3 : 10);
             context.takeScreenshot("fluid-" + name + "-t" + t);
         }
-        context.waitTicks(60);
+        // only the entry: later the thing floats back up and rings again
         int after = context.computeOnClient(mc -> Fluids.total);
         if (after != before + 1) throw new AssertionError(name + " made " + (after - before) + " impacts instead of one");
+        context.waitTicks(60);
         return hit.radius();
     }
 
