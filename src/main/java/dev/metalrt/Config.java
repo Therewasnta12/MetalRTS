@@ -98,7 +98,7 @@ final class Config {
                 "When new terrain has to wait, what is in front of you goes first. Nothing is removed from shadows or reflections.");
         toggle("fluidLod", "Fewer droplets far away", true, "Fewer droplets for splashes further away.");
         toggle("emergency", "Emergency Mode", false, "Stops all ray tracing and effects until you switch it off.");
-        toggle("emAuto", "Automatic trigger", true, "On sustained slow frames. A busy GPU that keeps up does not count.");
+        toggle("emAuto", "Automatic trigger", true, "On sustained slow frames. A busy GPU that keeps up does not count. Switching Emergency Mode off turns this off too.");
         slider("emFrameMs", "Slow frame time", 25, 200, 60, " ms", "Average frame time that counts as overload.");
         slider("emSustain", "Trigger after", 2, 30, 5, " s", "");
         slider("emRecover", "Recover after", 10, 300, 30, " s", "Automatic only. A quick relapse keeps it on.");

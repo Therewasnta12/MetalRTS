@@ -11,7 +11,6 @@ final class Emergency {
     private static final double RELAPSE = 120;
 
     boolean engaged, latched;
-    private boolean dismissed;
     private double overFor, calmFor, sinceRecovery = RELAPSE;
 
     /** One measurement covering dt seconds. overload and calm are both false in the band between the thresholds. */
@@ -25,10 +24,6 @@ final class Emergency {
             return;
         }
         sinceRecovery += dt;
-        if (dismissed) { // the user switched it off: not again until the load has really gone
-            dismissed = !calm;
-            return;
-        }
         overFor = overload ? overFor + dt : 0;
         if (overFor >= sustain) {
             engaged = true;
@@ -37,15 +32,9 @@ final class Emergency {
         }
     }
 
-    /** The user turned it off. */
-    void dismiss() {
-        reset();
-        dismissed = true;
-    }
-
     /** The automatic trigger was switched off. */
     void reset() {
-        dismissed = engaged = latched = false;
+        engaged = latched = false;
         overFor = calmFor = 0;
         sinceRecovery = RELAPSE;
     }
@@ -66,16 +55,8 @@ final class Emergency {
         for (int i = 0; i < 5; i++) e.step(1, true, false, 5, 30);
         for (int i = 0; i < 300; i++) e.step(1, false, true, 5, 30);
         assert e.engaged && e.latched : "a relapse stays on";
-        e.dismiss();
-        for (int i = 0; i < 30; i++) e.step(1, true, false, 5, 30);
-        assert !e.engaged : "switched off by the user stays off while the load lasts";
-        e.step(1, false, true, 5, 30);
-        for (int i = 0; i < 5; i++) e.step(1, true, false, 5, 30);
-        assert e.engaged : "armed again after calm";
         e.reset();
-        e.dismiss(); // manual mode switched off while the load lasts
-        for (int i = 0; i < 30; i++) e.step(1, true, false, 5, 30);
-        assert !e.engaged : "not switched straight back on after manual off";
+        assert !e.engaged && !e.latched : "switching the trigger off clears it";
         System.out.println("Emergency: ok");
     }
 }

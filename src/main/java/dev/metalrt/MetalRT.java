@@ -115,7 +115,10 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
     static void toggleEmergency() {
         boolean on = !emergency();
         Config.set("emergency", on ? 1 : 0);
-        if (!on) AUTO.dismiss();
+        if (!on) { // off means off: the automatic trigger must not bring it back, now or after a restart
+            Config.set("emAuto", 0);
+            AUTO.reset();
+        }
         Config.save();
     }
 
