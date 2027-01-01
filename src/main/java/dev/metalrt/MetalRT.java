@@ -181,7 +181,7 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
             LOG.error("MetalRT disabled: native library did not load (Apple Silicon only)", missing);
             return;
         }
-        Native.warm(shaders, Config.on("reflections"));
+        Native.warm(shaders, Config.on("reflections") || Config.on("water"));
         shaders = null;
         SiliconRTSKit.register(this);
         var f3 = DebugScreenEntries.register(Identifier.fromNamespaceAndPath("metalrt", "info"), (lines, level, a, b) -> {
@@ -635,7 +635,8 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         boolean gi = Config.on("giOn"), soft = Config.on("softShadows");
         put(gi ? Config.get("lightBounces") : 0, Config.get("rays"), Config.get("aoRadius"), Config.on("aoOn") ? Config.pct("ao") : 0);
         put(gi ? Config.pct("gi") * 0.7f : 0, Config.get("shadows"), soft ? Config.pct("sunSize") : 0, Config.pct("shadowStrength"));
-        put(Config.get("reflections"), Config.pct("reflStrength"), Config.get("pbr"),
+        // 2 reflects everything, 1 only water: water keeps its mirror with Reflections off
+        put(Config.on("reflections") ? 2 : Config.on("water") ? 1 : 0, Config.pct("reflStrength"), Config.get("pbr"),
                 Config.on("bloom") ? Config.pct("bloomStrength") : 0);
         put(Config.pct("bloomThreshold"), Config.pct("exposure"), Config.pct("saturation"), Config.get("tonemap"));
         put(Config.get("debug"), Config.pct("emissive"), Config.on("denoiser") ? Config.pct("temporal") : 0, mesher.reach);
