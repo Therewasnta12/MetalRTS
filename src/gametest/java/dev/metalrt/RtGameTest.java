@@ -8,7 +8,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContex
 
 /** Water, metal and shadow scene. Run with ./gradlew runClientGameTest. */
 public class RtGameTest implements FabricClientGameTest {
-    /** At 60 Hz: closed above 30 FPS, open well below it, closed again once held at the cap. */
+    /** At Max Framerate 60: closed above 30 FPS, open well below it, closed again once back at 30. */
     private static void interpolationGate() {
         var gate = new MetalRT.InterpGate();
         float period = 1000f / 60;
@@ -17,7 +17,12 @@ public class RtGameTest implements FabricClientGameTest {
         for (int i = 0; i < 100; i++) gate.step(45, period);
         if (!gate.open) throw new AssertionError("22 FPS has room for in-between frames");
         for (int i = 0; i < 200; i++) gate.step(2 * period, period);
-        if (gate.open) throw new AssertionError("held at half the refresh rate, the gate must close");
+        if (gate.open) throw new AssertionError("back at half the Max Framerate, the gate must close");
+        var fast = new MetalRT.InterpGate();
+        for (int i = 0; i < 100; i++) fast.step(20, 1000f / 120);
+        if (!fast.open) throw new AssertionError("50 FPS is below half of a 120 cap, whatever the screen");
+        for (int i = 0; i < 200; i++) fast.step(10, 1000f / 120);
+        if (fast.open) throw new AssertionError("100 FPS is above half of a 120 cap");
     }
 
     /** Y flips ray tracing, I opens the settings menu, and a broken one leaves the plain menu. */
