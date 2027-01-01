@@ -28,7 +28,7 @@ INDEX=0
 
 while kill -0 "$BUILD_PID" 2>/dev/null; do
     MESSAGE="${MESSAGES[$INDEX]}"
-    echo "[MetalRT] $MESSAGE"
+    echo "[MetalRTS] $MESSAGE"
     INDEX=$(( (INDEX + 1) % ${#MESSAGES[@]} ))
     sleep 4
 done
