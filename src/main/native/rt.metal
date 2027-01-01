@@ -2777,7 +2777,9 @@ kernel void interpKernel(texture2d<float, access::read> final_ [[texture(0)]],  
     }
     int2 size = int2(world.get_width(), world.get_height());
     float2 p = float2(id) + 0.5, fsize = float2(size);
-    auto at = [&](float2 q) { return motion.read(uint2(clamp(int2(q), int2(0), size - 1))); };
+    int2 msize = int2(motion.get_width(), motion.get_height());  // smaller than the world when upscaled
+    float2 mscale = float2(msize) / fsize;
+    auto at = [&](float2 q) { return motion.read(uint2(clamp(int2(q * mscale), int2(0), msize - 1))); };
     constexpr float2 seeds[5] = {float2(0, 0), float2(24, 0), float2(-24, 0), float2(0, 24), float2(0, -24)};
     float2 best = p, bestMotion = 0, far = p;
     float nearest = 1e9, farthest = -1, expected = -1;
@@ -2807,7 +2809,7 @@ kernel void interpKernel(texture2d<float, access::read> final_ [[texture(0)]],  
     }
     float2 cur = best / fsize, old = cur - bestMotion;
     bool curOk = all(cur > 0) && all(cur < 1);
-    bool oldOk = all(old > 0) && all(old < 1) && expected > 0 && sameDepth(before.read(uint2(clamp(int2(old * fsize), int2(0), size - 1))).w, expected);
+    bool oldOk = all(old > 0) && all(old < 1) && expected > 0 && sameDepth(before.read(uint2(clamp(int2(old * float2(msize)), int2(0), msize - 1))).w, expected);
     float3 b = previous.sample(sm, old).rgb;
     // the current image is sampled bilinearly by hand, matching the previous one
     float2 c = best - 0.5, f = fract(c);

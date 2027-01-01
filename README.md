@@ -32,6 +32,8 @@ Just a small metal ray tracing addon
  
 ---
 
+Optional full-frame MetalFX Spatial upscaling: see [UPSCALING.md](UPSCALING.md).
+
 ## Incompatiblilties
 
 The following mods are known not to work with MetalRender:

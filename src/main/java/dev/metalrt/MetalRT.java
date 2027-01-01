@@ -8,6 +8,7 @@ import net.fabricmc.fabric.api.resource.v1.ResourceLoader;
 import net.fabricmc.fabric.api.resource.v1.pack.PackActivationType;
 import net.fabricmc.loader.api.FabricLoader;
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.platform.FramerateLimitTracker;
 import com.sun.management.OperatingSystemMXBean;
 import com.mojang.blaze3d.platform.InputConstants;
@@ -59,6 +60,9 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
     private final Cinematic cine = new Cinematic();
     private long context, colorHandle;
     private boolean rendered, inserted;
+    private RenderTarget low;  // the level's target while upscaling
+    private boolean scaling;  // low stands in for the main target right now
+    private boolean upscaleFailed;
     private int lamps;  // in this frame's list
     private final ByteBuffer handMatrix = ByteBuffer.allocateDirect(64).order(ByteOrder.nativeOrder());
     private int generated;
@@ -191,6 +195,9 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
             if (!isActive()) return;
             lines.addToGroup(group, "Metal 4 ray tracing, "
                     + "1/" + rayDivisor() + " ray resolution");
+            if (Config.get("upscaler") == 1) lines.addToGroup(group, low != null
+                    ? "MetalFX Spatial: " + low.width + "x" + low.height + " internal"
+                    : upscaleFailed ? "MetalFX Spatial: failed, native resolution" : "MetalFX Spatial: off, native resolution");
             if (Config.on("frameGen")) lines.addToGroup(group, "Frame interpolation: " + (gate.open
                     ? String.format(java.util.Locale.ROOT, "%.1f ms", Native.interpMillis())
                     : "waiting, the game is faster than half the refresh rate"));
@@ -285,6 +292,74 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
 
     private int aaMode() {
         return Config.on("antiAlias") ? Config.get("aaMode") + 1 : 0;
+    }
+
+    /** The target the level draws into instead of the window's, or null. */
+    public static RenderTarget scaledTarget() {
+        return instance != null && instance.scaling ? instance.low : null;
+    }
+
+    static int internalWidth() {
+        return instance == null || instance.low == null ? 0 : instance.low.width;
+    }
+
+    /** The level is about to be drawn: stand a smaller target in for the window's. */
+    public static void beginLevel(RenderTarget window) {
+        var self = instance;
+        if (self == null) return;
+        self.scaling = false;
+        if (Config.get("upscaler") != 1) self.upscaleFailed = false;  // switching it off and on tries again
+        int scale = Config.get("upscaleScale");
+        boolean wanted = Config.get("upscaler") == 1 && scale < 100 && !self.upscaleFailed && self.isActive() && self.mesher.hasScene;
+        if (!wanted) {
+            if (self.low != null) self.dropLow();
+            return;
+        }
+        int w = Math.max(1, Math.round(window.width * scale / 100f)), h = Math.max(1, Math.round(window.height * scale / 100f));
+        try {
+            if (!Native.prepareUpscale(SiliconRTSKit.colorTexture(window), w, h)) {  // no scaler: native
+                if (self.low != null) self.low.destroyBuffers();
+                self.low = null;
+                return;
+            }
+            if (self.low == null) {
+                self.low = new TextureTarget("MetalRT internal resolution", w, h,
+                        window.getColorTexture().getFormat(), window.getDepthTexture().getFormat());
+            } else if (self.low.width != w || self.low.height != h) {
+                self.low.resize(w, h);
+            }
+            self.scaling = true;
+        } catch (ReflectiveOperationException e) {
+            self.fail(e.toString());
+        }
+    }
+
+    /** The level is done: scale it into the window, before the hand and HUD. */
+    public static void endLevel(RenderTarget window) {
+        var self = instance;
+        if (self == null || !self.scaling) return;
+        self.scaling = false;
+        try {
+            // also flushes the window's pending clear, which would otherwise wipe the result
+            long context = SiliconRTSKit.submit(self.low.getColorTexture(), window.getColorTexture());
+            long to = SiliconRTSKit.colorTexture(window);
+            if (Native.upscale(context, SiliconRTSKit.colorTexture(self.low), to)) {
+                self.colorHandle = to;  // interpolation works on what is shown
+            } else {
+                self.upscaleFailed = true;
+                self.rendered = false;
+                LOG.error("MetalFX upscaling failed, rendering at native resolution");
+            }
+            SiliconRTSKit.endPass();
+        } catch (ReflectiveOperationException e) {
+            self.fail(e.toString());
+        }
+    }
+
+    private void dropLow() {
+        low.destroyBuffers();
+        low = null;
+        Native.prepareUpscale(0, 0, 0);
     }
 
     /** TAA needs each frame sampled at a slightly different sub-pixel position. */
@@ -727,7 +802,9 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
             pushes[count * 4 + 3] = Math.max(e.getBbWidth(), 0.6f);
             count++;
         }
-        put(dt, 63.5f - mesher.originY, count, Config.get("reflQuality"));
+        // MetalFX reflections would be scaled a second time by the full frame: trace them like Low instead
+        int reflections = Config.get("reflQuality");
+        put(dt, 63.5f - mesher.originY, count, scaling && reflections == 2 ? 0 : reflections);
         for (float f : pushes) uniforms.putFloat(f);
     }
 
