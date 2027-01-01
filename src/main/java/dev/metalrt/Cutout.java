@@ -72,29 +72,9 @@ final class Cutout {
         }
         int x0 = Math.max((int) Math.floor(left + 0.01f), 0), x1 = Math.min((int) Math.ceil(right - 0.01f), image.width());
         int y0 = Math.max((int) Math.floor(top + 0.01f), 0), y1 = Math.min((int) Math.ceil(bottom - 0.01f), image.height());
-        List<int[]> rects = new ArrayList<>(); // x, y, x end, y end
-        boolean holes = false;
-        for (int y = y0; y < y1; y += step)
-            for (int x = x0; x < x1; ) {
-                if (!opaque(image, x, y, step, x1, y1)) {
-                    holes = true;
-                    x += step;
-                    continue;
-                }
-                int end = x + step;
-                while (end < x1 && opaque(image, end, y, step, x1, y1)) end += step;
-                end = Math.min(end, x1);
-                int low = Math.min(y + step, y1);
-                boolean grown = false;
-                for (int[] r : rects)
-                    if (r[0] == x && r[2] == end && r[3] == y) {
-                        r[3] = low;
-                        grown = true;
-                        break;
-                    }
-                if (!grown) rects.add(new int[] { x, y, end, low });
-                x = end;
-            }
+        Rects found = rects((x, y, cell) -> opaque(image, x, y, cell, x1, y1), x0, y0, x1, y1, step);
+        List<int[]> rects = found.rects();
+        boolean holes = found.holes();
         // corner 0 and its two neighbours span the face, in space and on the texture alike
         float ax = t[1][0] - t[0][0], ay = t[1][1] - t[0][1], bx = t[3][0] - t[0][0], by = t[3][1] - t[0][1];
         float det = ax * by - ay * bx;
@@ -114,6 +94,45 @@ final class Cutout {
             }
         }
         return out;
+    }
+
+    /** A checkered 16 x 16 texture needs exactly this many, so the usual packs are traced as they are. */
+    static final int MAX_RECTS = 128;
+
+    interface Cells {
+        boolean opaque(int x, int y, int step);
+    }
+
+    record Rects(List<int[]> rects, boolean holes) {}
+
+    /** Painted cells joined into rectangles, on a coarser grid until a model face needs no more than MAX_RECTS. */
+    static Rects rects(Cells cells, int x0, int y0, int x1, int y1, int step) {
+        for (;; step *= 2) {
+            List<int[]> rects = new ArrayList<>(); // x, y, x end, y end
+            boolean holes = false;
+            for (int y = y0; y < y1 && rects.size() <= MAX_RECTS; y += step)
+                for (int x = x0; x < x1 && rects.size() <= MAX_RECTS; ) {
+                    if (!cells.opaque(x, y, step)) {
+                        holes = true;
+                        x += step;
+                        continue;
+                    }
+                    int end = x + step;
+                    while (end < x1 && cells.opaque(end, y, step)) end += step;
+                    end = Math.min(end, x1);
+                    int low = Math.min(y + step, y1);
+                    boolean grown = false;
+                    for (int[] r : rects)
+                        if (r[0] == x && r[2] == end && r[3] == y) {
+                            r[3] = low;
+                            grown = true;
+                            break;
+                        }
+                    if (!grown) rects.add(new int[] { x, y, end, low });
+                    x = end;
+                }
+            if (rects.size() <= MAX_RECTS) return new Rects(rects, holes);
+        }
     }
 
     /** A cell casts if at least a quarter of it is painted, so thin stems survive. */

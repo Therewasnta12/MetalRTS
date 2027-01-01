@@ -55,6 +55,7 @@ final class SceneMesher {
     private static final long FIRST_PASS_NANOS = 6_000_000; // per tick while there are sections never meshed
     private static final int UPLOAD_EVERY = 5; // ticks
     private static final int FAR_UPLOAD_EVERY = 60; // far tiles trickle in, and every upload resends the materials
+    private static final int MAX_SHAPED = 1 << 17; // quads in a section, about 7 MB
     // one upload builds at most this many quads of geometry the native side has never seen: more is a frame spike
     private static final int NEW_QUADS = 150_000;
     private static final int URGENT_CHUNKS = 2; // a change this close is seen: it goes up first
@@ -569,7 +570,8 @@ final class SceneMesher {
                         Vec3 at = state.getOffset(pos);
                         float ox = x + (float) at.x, oy = y + (float) at.y, oz = z + (float) at.z;
                         color = lit(view, color, pos);
-                        for (int r = 0; r < look.faces().length; r++) {
+                        // a resource pack's models have no size limit, so the section does: past it they cast nothing
+                        for (int r = 0; r < look.faces().length && quads < MAX_SHAPED; r++) {
                             if ((quads + 1) * Mesh.STRIDE > out.length) out = Arrays.copyOf(out, out.length * 2);
                             int to = quads * Mesh.STRIDE;
                             for (int k = 0; k < 12; k += 3) {

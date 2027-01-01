@@ -23,6 +23,16 @@ public final class RustCheck {
         }
         for (int run = 0; run < 300; run++) scene(new Random(run));
         System.out.println("Rust output matches Java");
+        cutoutLimit();
+    }
+
+    /** A resource pack's checkered texture must not become thousands of rectangles on one model face. */
+    private static void cutoutLimit() {
+        var small = Cutout.rects((x, y, step) -> step > 1 || (x + y) % 2 == 0, 0, 0, 16, 16, 1);
+        check(small.rects().size() == 128, "a checkered 16 x 16 face keeps its detail, not " + small.rects().size());
+        var huge = Cutout.rects((x, y, step) -> (x / step + y / step) % 2 == 0, 0, 0, 128, 128, 1);
+        check(huge.rects().size() <= 128, "a checkered 128 x 128 face gave " + huge.rects().size() + " rectangles");
+        System.out.println("Cut-out rectangles are bounded");
     }
 
     private record Stored(int[] positions, int[] data, float[] lamps, int solid, int glass, int version, int ox, int oz) {
