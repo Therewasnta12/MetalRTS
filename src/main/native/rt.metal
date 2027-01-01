@@ -1216,8 +1216,8 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
                     samples = settled ? 1 : (samples + 1) / 2;
                 }
             }
-            // whole 8x8 groups rest in turn, see reflectKernel
-            rest = u.p13.x < 0.5 && u.prevCamOff.w < 0.1 && cine.bolt.w <= 0 && m.x >= 32 && abs(hGeom.read(q).w - length(was)) < 0.02 * dist + 0.05 && dot(normalize(hGeom.read(q).xyz), n) > 0.9
+            // whole 8x8 groups rest in turn, see reflectKernel; just after a nearby change the history is capped at 8
+            rest = u.p13.x < 0.5 && cine.bolt.w <= 0 && m.x >= (u.prevCamOff.w > 0.1 ? 8 : 32) && abs(hGeom.read(q).w - length(was)) < 0.02 * dist + 0.05 && dot(normalize(hGeom.read(q).xyz), n) > 0.9
                 && fract(52.9829189 * fract(dot(float2(id / 8), float2(0.06711056, 0.00583715))) + u.camOff.w * 0.61803399) < u.p12.x;
         }
     }
