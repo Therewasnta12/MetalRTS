@@ -121,8 +121,8 @@ final class Config {
         choice("shadowRes", "Shadow map size", 1, "Only used by the shadow map mode.", "1024", "2048", "4096");
 
         section = "Reflections and PBR";
-        toggle("reflections", "Reflections", true, "");
-        toggle("water", "Water reflections", true, "Needs Reflections.");
+        toggle("reflections", "Reflections", true, "Blocks and glass. Water has its own switch.");
+        toggle("water", "Water reflections", true, "Waves that mirror the world, on every preset.");
         toggle("glassRefl", "Glass reflections", true, "Needs PBR materials.");
         toggle("reflDenoise", "Reflection denoising", true, "Off shows raw reflection rays.");
         toggle("pbr", "PBR materials", true, "Roughness and metalness guessed per block; vanilla has no PBR textures.");

@@ -16,7 +16,7 @@ struct Uniforms {
     float4 skyColor;    // rgb, w sky strength
     float4 p0;          // bounces, samples, aoRadius, aoStrength
     float4 p1;          // giStrength, shadowMode, softness, shadowStrength
-    float4 p2;          // reflections, reflStrength, pbr, bloomStrength
+    float4 p2;          // reflections (1 water only, 2 all), reflStrength, pbr, bloomStrength
     float4 p3;          // bloomThreshold, exposure, saturation, tonemap
     float4 p4;          // debugView, emissiveStrength, temporal, shadowMapExtent
     float4 p5;          // waterReflections, contrast, vignette, eye in water
@@ -1273,7 +1273,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
 
     bool water = water_;
     // roughness for the composite; 1 means no reflection
-    bool shiny = u.p2.x > 0.5 && (water || (!surf.water && u.p2.z > 0.5 && !foliage));
+    bool shiny = u.p2.x > 0.5 && (water || (u.p2.x > 1.5 && !surf.water && u.p2.z > 0.5 && !foliage));
 
     if (surf.hit && surf.leaves && sun > 0 && u.sunColor.w > 0.5)  // sunlight shining through leaves
         gi += u.sunColor.rgb * sun * pow(saturate(dot(v, u.sunDir.xyz)), 3.0) * 0.6 * u.p7.w;  // tinted by the leaf texture
@@ -1281,7 +1281,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
     outLight.write(rest ? float4(0, 0, 0, -1) : float4(finite(gi), ao), id);
     outRefl.write(float4(finite(lamp), sun), id);
     // the normal's length tags the material: 2 water, 3 metal, 4 glowing, below 1.5 plain with F0 = length - 1
-    float tag = water ? 2 + 0.001 * surf.churn : surf.hit && surf.emit > 0 ? 4 : surf.hit && metal > 0.5 && u.p2.x > 0.5 && u.p2.z > 0.5 ? 3 : surf.hit && metal < 0.5 ? 1 + metal : 1.04;
+    float tag = water ? 2 + 0.001 * surf.churn : surf.hit && surf.emit > 0 ? 4 : surf.hit && metal > 0.5 && u.p2.x > 1.5 && u.p2.z > 0.5 ? 3 : surf.hit && metal < 0.5 ? 1 + metal : 1.04;
     outGeom.write(float4(n * tag, dist), id);
     outMat.write(float4(albedo, shiny ? rough : 1.0), id);
 }
@@ -1619,7 +1619,7 @@ kernel void reflectKernel(constant Uniforms& u [[buffer(0)]], instance_accelerat
     outSpec.write(float4(0), id);
     outGeom.write(float4(0, 0, 0, -1), id);
     // glass in front of what the depth buffer holds: a clean mirror over whatever shows through
-    if (u.p2.z > 0.5 && u.p12.y > 0.5 && tiles[group.x] >> 31) {
+    if (u.p2.x > 1.5 && u.p2.z > 0.5 && u.p12.y > 0.5 && tiles[group.x] >> 31) {
         float3 look = normalize(unproject(u, uv, 0.5));
         float far = isSky(d) ? 64.0 : min(length(unproject(u, uv, d)) + 0.02, 64.0);
         Hit pane = trace(s, u.camOff.xyz, look, far, GLASS);
@@ -1642,7 +1642,7 @@ kernel void reflectKernel(constant Uniforms& u [[buffer(0)]], instance_accelerat
     }
     bool water = at.surf.hit && at.surf.water;
     bool waterOn = water && u.p5.x > 0.5 && u.p5.w < 0.5;
-    if (!waterOn && (water || u.p2.z < 0.5 || at.foliage || !at.surf.hit || reflFade(at.rough) <= 0)) return;
+    if (!waterOn && (water || u.p2.x < 1.5 || u.p2.z < 0.5 || at.foliage || !at.surf.hit || reflFade(at.rough) <= 0)) return;
 
     float3 n = at.n, v = at.v;
     // far ripples are smaller than a traced pixel: flatten them, or the mirrored shore breaks into squares
