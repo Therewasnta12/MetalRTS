@@ -252,7 +252,7 @@ final class Fluids {
         count *= particles() / 3000.0;
         int left = particles();
         for (Event v : EVENTS_ALIVE) if (v.age(now) < 4) left -= v.drops;
-        int drops = spray ? (int) Math.clamp(count, 0, Math.max(Math.min(left, particles() / 2), 0)) : 0;
+        int drops = spray ? Impact.drops(count, left, particles(), max) : 0;
         float life = kind == WATER ? Math.max(Config.get("rippleTime"), 4) : kind == LAVA ? 9 : 4, length = (float) Math.hypot(dx, dz);
         BlockPos above = BlockPos.containing(x, y + 0.6, z);
         EVENTS_ALIVE.add(new Event(x, y, z, kind, i, length > 1e-4 ? dx / length : 1, length > 1e-4 ? dz / length : 0,

@@ -48,6 +48,11 @@ record Impact(double radius, double height, double breakup, double drop, double 
         return new Impact(radius, height, breakup, drop, slant, g, 0.5 * mass * speed * speed);
     }
 
+    /** Droplets for a new impact. Once earlier ones have used the budget up it still gets a share, or it would not show. */
+    static int drops(double count, int left, int budget, int events) {
+        return (int) Math.clamp(count, 0, Math.max(Math.min(left, budget / 2), budget / events));
+    }
+
     /** Impact speed after a fall, when nothing better is known. */
     static double fallSpeed(double gravity, double distance) {
         return Math.sqrt(2 * gravity * Math.max(distance, 0));
@@ -84,6 +89,9 @@ record Impact(double radius, double height, double breakup, double drop, double 
         for (double v : new double[] { 2, 8, 25 })
             assert of(l, v, 0, 40, 0.25, 0.25, 3, 1, 4).height < of(w, v, 0, 40, 0.25, 0.25, 3, 1, 4).height : "lava is thicker";
         assert Double.isFinite(of(l, 0, 0, 0.001, 0.1, 0.1, 0.1, 0, 1).height) : "no impact is no NaN";
+        assert drops(9000, 3000, 3000, 16) == 1500 : "one hit takes at most half";
+        assert drops(9000, 0, 3000, 16) == 187 && drops(9000, -900, 3000, 16) == 187 : "a hit after big ones still sprays";
+        assert drops(40, 0, 3000, 16) == 40 && drops(0, 3000, 3000, 16) == 0 : "never more than the impact throws";
         System.out.println("Impact: ok");
     }
 }
