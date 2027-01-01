@@ -17,12 +17,32 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyArg;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /** Sub-pixel camera jitter for temporal anti-aliasing. The hand and HUD use other projections. */
 @Mixin(GameRenderer.class)
 public class GameRendererMixin {
     @Shadow @Final private RenderTarget hud3DTarget;
+    @Shadow @Final private RenderTarget mainRenderTarget;
     @Shadow @Final private Projection hudProjection;
+
+    // MetalFX upscaling: while the level draws, everyone who asks for the main target gets the small one
+    @Inject(method = "mainRenderTarget", at = @At("HEAD"), cancellable = true)
+    private void metalrt$scaled(CallbackInfoReturnable<RenderTarget> info) {
+        RenderTarget low = MetalRT.scaledTarget();
+        if (low != null) info.setReturnValue(low);
+    }
+
+    @Inject(method = "renderLevel", at = @At("HEAD"))
+    private void metalrt$beginLevel(CallbackInfo info) {
+        MetalRT.beginLevel(mainRenderTarget);
+    }
+
+    @Inject(method = "renderLevel", at = @At(value = "INVOKE", shift = At.Shift.AFTER,
+            target = "Lnet/minecraft/client/renderer/LevelRenderer;render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Lorg/joml/Vector4f;ZZ)V"))
+    private void metalrt$endLevel(CallbackInfo info) {
+        MetalRT.endLevel(mainRenderTarget);
+    }
 
     @Inject(method = "render3dHud", at = @At(value = "INVOKE", shift = At.Shift.AFTER,
             target = "Lnet/minecraft/client/renderer/GameRenderer;renderItemInHand(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lcom/mojang/renderpearl/api/textures/GpuTextureView;)V"))

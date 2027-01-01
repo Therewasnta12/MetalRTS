@@ -85,6 +85,9 @@ final class Config {
         section = "Optimization";
         choice("renderScale", "Ray resolution", 2, "Quarter is about 3x faster than Half; reflections are softer.", "Full", "Half", "Quarter");
         toggle("autoScale", "Lower ray resolution in large windows", true, "Above about 1440p, trace one step coarser. Softer effects, faster fullscreen.");
+        choice("upscaler", "Upscaling", 0, "MetalFX Spatial draws the world smaller and scales it to the window; hand and HUD stay sharp. Works while ray tracing is on.",
+                "Native resolution", "MetalFX Spatial");
+        slider("upscaleScale", "Internal resolution", 50, 100, 67, "%", "Used by MetalFX Spatial. Lower is faster and softer.");
         toggle("frameGen", "Frame interpolation", false,
                 "Shows an in-between frame before each real one, only while the game is below half the screen's refresh rate (30 FPS at 60 Hz). Syncs to the display while it runs; adds a little delay.");
         toggle("autoQuality", "Automatic quality", false, "Lowers clouds, fog, rays and bounces to hold the frame rate. Never turns anything on.");

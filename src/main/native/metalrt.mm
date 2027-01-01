@@ -125,7 +125,7 @@ static id<MTLTexture> gWave[2], gField, gCount[2];  // water simulation, denoise
 static id<MTLTexture> gMotion[2], gWorld[2], gTaa[2], gFinal, gInterp;  // anti-aliasing and frame interpolation
 static std::vector<float> gEntityPrev;
 static int gAnvilQuads;  // the first of the entity quads
-static Frame gExtra[12];  // up to four a frame: sky, hand, in-between frame, restore
+static Frame gExtra[15];  // up to five a frame: sky, upscale, hand, in-between frame, restore
 static const int INFO = 192, DEBUG_VIEW = 48 + 9 * 4;  // p4.x
 static std::atomic<float> gInterpMs{0};  // index of info.x in the uniforms, set below
 static int gExtraIdx = 0, gStreak = 0;  // frames in a row with usable motion
@@ -135,6 +135,17 @@ static id<MTL4FXSpatialScaler> gScaler;  // reflections to full resolution; nil 
 static id<MTLTexture> gSpecFull;
 static id<MTLFence> gScalerFence;
 static NSUInteger gSpecWidth = 0;
+// Full-frame MetalFX Spatial: the level is drawn small, then scaled into the window before the hand and HUD.
+static id<MTL4FXSpatialScaler> gFrameScaler;
+static id<MTLTexture> gUpIn, gUpOut[2], gUpFinal, gUpInterp, gSaved, gHand;  // gSaved: what restore() puts back
+static id<MTLFence> gUpFence;
+static int gUpIdx = -1;  // gIdx of the frame gUpOut was last written for, -1: none
+static NSUInteger gUpTried[5];  // a refused size is not asked for again every frame
+static void dropUpscale() {
+    gFrameScaler = nil;
+    gUpIn = gUpOut[0] = gUpOut[1] = gUpFinal = gUpInterp = nil;
+    gUpIdx = -1;
+}
 // which of the optional passes run, as far as they need textures of their own
 struct Uses { bool mirrors, motion, taa, interp, shadowMap, last; };
 static int gIdx = 0;
@@ -1053,9 +1064,9 @@ extern "C" JNIEXPORT void JNICALL JNI(setEntities)(JNIEnv *env, jclass, jobject 
 
 // A small command buffer of our own, between MetalRender's work on the same queue.
 static bool submitExtra(id<MTL4CommandQueue> queue, NSArray<id<MTLTexture>> *textures,
-                        void (^encode)(id<MTL4ComputeCommandEncoder>, Frame &),
+                        id<MTL4ComputeCommandEncoder> (^encode)(id<MTL4ComputeCommandEncoder>, Frame &),
                         std::atomic<float> *timing = nullptr, const float *cine = nullptr) {
-    Frame &f = gExtra[gExtraIdx = (gExtraIdx + 1) % 12];
+    Frame &f = gExtra[gExtraIdx = (gExtraIdx + 1) % 15];
     if (f.done && ![gFrameDone waitUntilSignaledValue:f.done timeoutMS:4000]) return false;
     if (gProfile) collect(f, false);
     [f.allocator reset];
@@ -1073,7 +1084,7 @@ static bool submitExtra(id<MTL4CommandQueue> queue, NSArray<id<MTLTexture>> *tex
     id<MTL4ComputeCommandEncoder> enc = [f.cb computeCommandEncoder];
     [enc barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageDispatch | MTLStageBlit
                visibilityOptions:MTL4VisibilityOptionDevice];
-    encode(enc, f);
+    enc = encode(enc, f);
     [enc barrierAfterStages:MTLStageDispatch | MTLStageBlit beforeQueueStages:MTLStageAll
           visibilityOptions:MTL4VisibilityOptionDevice];
     [enc endEncoding];
@@ -1090,6 +1101,83 @@ static bool submitExtra(id<MTL4CommandQueue> queue, NSArray<id<MTLTexture>> *tex
     return true;
 }
 
+// Makes, keeps or (w == 0) frees the full-frame scaler. False: draw the level at native resolution.
+extern "C" JNIEXPORT jboolean JNICALL JNI(prepareUpscale)(JNIEnv *, jclass, jlong windowHandle, jint w, jint h) {
+    @autoreleasepool {
+        id<MTLTexture> window = (__bridge id<MTLTexture>)(void *)windowHandle;
+        if (!window || w <= 0) {
+            dropUpscale();
+            gUpTried[0] = 0;
+            return false;
+        }
+        if (!gDevice) return false;  // set up by the first ray traced frame
+        const NSUInteger W = window.width, H = window.height, want[5] = {(NSUInteger)w, (NSUInteger)h, W, H, window.pixelFormat};
+        if (!memcmp(gUpTried, want, sizeof(want))) return gFrameScaler != nil;
+        memcpy(gUpTried, want, sizeof(want));
+        dropUpscale();
+        gStreak = 0;
+        if (![MTLFXSpatialScalerDescriptor supportsMetal4FX:gDevice]) return false;
+        static id<MTL4Compiler> compiler;
+        if (!compiler) compiler = [gDevice newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:nil];
+        MTLFXSpatialScalerDescriptor *d = [MTLFXSpatialScalerDescriptor new];
+        d.colorTextureFormat = d.outputTextureFormat = window.pixelFormat;
+        d.inputWidth = w, d.inputHeight = h, d.outputWidth = W, d.outputHeight = H;
+        d.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;  // the picture is already tonemapped
+        id<MTL4FXSpatialScaler> scaler = compiler ? [d newSpatialScalerWithDevice:gDevice compiler:compiler] : nil;
+        if (!scaler) {
+            NSLog(@"MetalRT: no MetalFX Spatial scaler for %dx%d to %lux%lu", w, h, (unsigned long)W, (unsigned long)H);
+            return false;
+        }
+        MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:window.pixelFormat width:w height:h mipmapped:NO];
+        t.storageMode = MTLStorageModePrivate;
+        t.usage = MTLTextureUsageShaderRead | scaler.colorTextureUsage;
+        gUpIn = [gDevice newTextureWithDescriptor:t];
+        t.width = W, t.height = H;
+        t.usage = MTLTextureUsageShaderRead | scaler.outputTextureUsage;
+        for (int i = 0; i < 2; i++) gUpOut[i] = [gDevice newTextureWithDescriptor:t];
+        gUpFinal = makeTexture(window.pixelFormat, W, H);
+        gUpInterp = makeTexture(window.pixelFormat, W, H);
+        if (!gUpFence) gUpFence = [gDevice newFence];
+        if (gUpIn && gUpOut[0] && gUpOut[1] && gUpFinal && gUpInterp && gUpFence) gFrameScaler = scaler;
+        else dropUpscale();
+        return gFrameScaler != nil;
+    }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL JNI(upscale)(JNIEnv *, jclass, jlong mrContext, jlong lowHandle, jlong windowHandle) {
+    @autoreleasepool {
+        id<MTLTexture> low = (__bridge id<MTLTexture>)(void *)lowHandle;
+        id<MTLTexture> window = (__bridge id<MTLTexture>)(void *)windowHandle;
+        if (!low || !window || !gFrameScaler || low.width != gUpIn.width || low.height != gUpIn.height ||
+            window.width != gUpOut[0].width || window.height != gUpOut[0].height) return false;
+        id<MTL4CommandQueue> queue = frameQueueOf(mrContext, low.device);
+        if (!queue) return false;
+        int cur = gIdx;
+        id<MTL4FXSpatialScaler> scaler = gFrameScaler;
+        id<MTLTexture> in = gUpIn, out = gUpOut[cur];
+        bool done = submitExtra(queue, @[ low, window, in, out ], ^(id<MTL4ComputeCommandEncoder> enc, Frame &f) {
+            f.keep = @[ low, window, in, out, scaler ];
+            stamp(enc, f, "start");
+            copy(enc, @[ low ], @[ in ]);
+            [enc updateFence:gUpFence afterEncoderStages:MTLStageBlit];
+            [enc endEncoding];
+            scaler.colorTexture = in;
+            scaler.outputTexture = out;
+            scaler.inputContentWidth = in.width;
+            scaler.inputContentHeight = in.height;
+            scaler.fence = gUpFence;
+            [scaler encodeToCommandBuffer:f.cb];
+            enc = [f.cb computeCommandEncoder];
+            [enc waitForFence:gUpFence beforeEncoderStages:MTLStageDispatch | MTLStageBlit];
+            copy(enc, @[ out ], @[ window ]);
+            stamp(enc, f, "metalfx.frame");
+            return enc;
+        });
+        gUpIdx = done ? cur : -1;
+        return done;
+    }
+}
+
 // Lamp light on the first-person hand, which the renderer draws after our frame. invViewProj is the hand's own.
 extern "C" JNIEXPORT void JNICALL JNI(hand)(JNIEnv *env, jclass, jlong mrContext, jlong colorHandle, jlong depthHandle,
                                             jobject invViewProj) {
@@ -1097,8 +1185,7 @@ extern "C" JNIEXPORT void JNICALL JNI(hand)(JNIEnv *env, jclass, jlong mrContext
         id<MTLTexture> color = (__bridge id<MTLTexture>)(void *)colorHandle;
         id<MTLTexture> depth = (__bridge id<MTLTexture>)(void *)depthHandle;
         id<MTLBuffer> world = gFrames[gFrame].constants;  // the uniforms as this frame's passes saw them
-        if (!color || !depth || !gAccel || !gOut || color.width != gOut.width || color.height != gOut.height ||
-            color.pixelFormat != gOut.pixelFormat || depth.width != color.width || depth.height != color.height ||
+        if (!color || !depth || !gAccel || !gOut || color.pixelFormat != gOut.pixelFormat || depth.width != color.width || depth.height != color.height ||
             !gPipes.want(kHand) || gPipes.error(kHand)) return;
         if (!(color.usage & depth.usage & MTLTextureUsageShaderRead)) {
             static bool said = false;
@@ -1114,7 +1201,11 @@ extern "C" JNIEXPORT void JNICALL JNI(hand)(JNIEnv *env, jclass, jlong mrContext
         id<MTLBuffer> picked = [gDevice newBufferWithLength:16 + 8 * 32 options:MTLResourceStorageModePrivate];
         id<MTLBuffer> quads = gQuads;
         id<MTLAccelerationStructure> accel = gAccel;
-        NSArray *textures = @[ color, depth, gOut ];
+        // upscaling draws the hand at window size, larger than our own pictures
+        bool sized = color.width == gOut.width && color.height == gOut.height;
+        need(!sized, gHand, color.pixelFormat, color.width, color.height);
+        id<MTLTexture> scratch = sized ? gOut : gHand;
+        NSArray *textures = @[ color, depth, scratch ];
         submitExtra(queue, textures, ^(id<MTL4ComputeCommandEncoder> enc, Frame &f) {
             memcpy(f.constants.contents, world.contents, 1024);
             memcpy(f.constants.contents, &matrix, sizeof(matrix));
@@ -1131,7 +1222,7 @@ extern "C" JNIEXPORT void JNICALL JNI(hand)(JNIEnv *env, jclass, jlong mrContext
             [gTable setAddress:lights.gpuAddress atIndex:7];
             [gTable setTexture:color.gpuResourceID atIndex:0];
             [gTable setTexture:depth.gpuResourceID atIndex:1];
-            [gTable setTexture:gOut.gpuResourceID atIndex:2];
+            [gTable setTexture:scratch.gpuResourceID atIndex:2];
             [enc setArgumentTable:gTable];
             stamp(enc, f, "start");
             [enc setComputePipelineState:gPipes.get(@"handPickKernel")];
@@ -1140,8 +1231,9 @@ extern "C" JNIEXPORT void JNICALL JNI(hand)(JNIEnv *env, jclass, jlong mrContext
             [enc setComputePipelineState:gPipes.get(@"handKernel")];
             [enc dispatchThreads:MTLSizeMake(color.width, color.height, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
             barrier(enc);
-            copy(enc, @[ gOut ], @[ color ]);
+            copy(enc, @[ scratch ], @[ color ]);
             stamp(enc, f, "hand");
+            return enc;
         });
     }
 }
@@ -1150,25 +1242,30 @@ extern "C" JNIEXPORT void JNICALL JNI(hand)(JNIEnv *env, jclass, jlong mrContext
 extern "C" JNIEXPORT jboolean JNICALL JNI(interpolate)(JNIEnv *, jclass, jlong mrContext, jlong colorHandle) {
     @autoreleasepool {
         id<MTLTexture> color = (__bridge id<MTLTexture>)(void *)colorHandle;
-        if (!color || !gFinal || !gInterp || !gMotion[0] || gStreak < 2 || color.width != gFinal.width || color.height != gFinal.height ||
-            color.pixelFormat != gFinal.pixelFormat) return false;  // gStreak counts frames with motion, so kMotion is built
+        int cur = gIdx, old = gIdx ^ 1;
+        bool up = gUpIdx == cur;  // upscaled: the world is the scaler's output, motion stays at the internal size
+        id<MTLTexture> saved = up ? gUpFinal : gFinal, between = up ? gUpInterp : gInterp;
+        id<MTLTexture> world = up ? gUpOut[cur] : gWorld[cur], previous = up ? gUpOut[old] : gWorld[old];
+        if (!color || !saved || !between || !gMotion[0] || gStreak < 2 || color.width != saved.width || color.height != saved.height ||
+            color.pixelFormat != saved.pixelFormat) return false;  // gStreak counts frames with motion, so kMotion is built
         id<MTL4CommandQueue> queue = frameQueueOf(mrContext, color.device);
         if (!queue) return false;
-        int cur = gIdx, old = gIdx ^ 1;
-        NSArray *textures = @[ color, gFinal, gInterp, gWorld[cur], gWorld[old], gMotion[cur], gMotion[old] ];
+        gSaved = saved;
+        NSArray *textures = @[ color, saved, between, world, previous, gMotion[cur], gMotion[old] ];
         return submitExtra(queue, textures, ^(id<MTL4ComputeCommandEncoder> enc, Frame &f) {
             stamp(enc, f, "start");
-            copy(enc, @[ color ], @[ gFinal ]);
+            copy(enc, @[ color ], @[ saved ]);
             for (NSUInteger i = 0; i < 6; i++) {
-                id<MTLTexture> t = @[ gFinal, gWorld[cur], gWorld[old], gMotion[cur], gMotion[old], gInterp ][i];
+                id<MTLTexture> t = @[ saved, world, previous, gMotion[cur], gMotion[old], between ][i];
                 [gTable setTexture:t.gpuResourceID atIndex:i];
             }
             [enc setComputePipelineState:gPipes.get(@"interpKernel")];
             [enc setArgumentTable:gTable];
             [enc dispatchThreads:MTLSizeMake(color.width, color.height, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
             barrier(enc);
-            copy(enc, @[ gInterp ], @[ color ]);
+            copy(enc, @[ between ], @[ color ]);
             stamp(enc, f, "interp.pass");
+            return enc;
         }, &gInterpMs);
     }
 }
@@ -1177,11 +1274,13 @@ extern "C" JNIEXPORT void JNICALL JNI(restore)(JNIEnv *, jclass, jlong mrContext
     @autoreleasepool {
         id<MTLTexture> color = (__bridge id<MTLTexture>)(void *)colorHandle;
         id<MTL4CommandQueue> queue = color ? frameQueueOf(mrContext, color.device) : nil;
-        if (!queue || !gFinal) return;
-        submitExtra(queue, @[ color, gFinal ], ^(id<MTL4ComputeCommandEncoder> enc, Frame &f) {
+        id<MTLTexture> saved = gSaved;
+        if (!queue || !saved) return;
+        submitExtra(queue, @[ color, saved ], ^(id<MTL4ComputeCommandEncoder> enc, Frame &f) {
             stamp(enc, f, "start");
-            copy(enc, @[ gFinal ], @[ color ]);
+            copy(enc, @[ saved ], @[ color ]);
             stamp(enc, f, "restore.pass");
+            return enc;
         });
     }
 }
@@ -1239,7 +1338,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(release)(JNIEnv *, jclass) {
         // Metal 4 retains nothing: wait, without blocking, until the last frame using these is done
         if (gFrameDone && gFrameDone.signaledValue < gFrameValue) return false;
         for (Frame *frames : {gFrames, gExtra})
-            for (int i = 0; i < (frames == gFrames ? 3 : 12); i++) {
+            for (int i = 0; i < (frames == gFrames ? 3 : 15); i++) {
                 frames[i].keep = nil;
                 [frames[i].resident removeAllAllocations];
                 [frames[i].resident commit];
@@ -1262,6 +1361,9 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(release)(JNIEnv *, jclass) {
         gColor = gDepth = gOut = gShadow = gMat = gField = gFinal = gInterp = nil;
         gTiles = nil;
         for (int i = 0; i < 2; i++) gWave[i] = gCount[i] = gMotion[i] = gWorld[i] = gTaa[i] = gBloom[i] = gGeom[i] = gSpecGeom[i] = nil;
+        dropUpscale();
+        gUpTried[0] = 0;  // or the same size would never get its scaler back
+        gSaved = gHand = nil;
         for (int i = 0; i < 3; i++) gLight[i] = gRefl[i] = nil;
         for (int i = 0; i < 4; i++) gSpec[i] = nil;
         gTrans = gMulti = gSkyView = gSkyMap = gNoise = gWeather = gSkyOut = gCloudShade = gRoof = nil;
@@ -1411,6 +1513,7 @@ extern "C" JNIEXPORT jstring JNICALL JNI(paintSky)(JNIEnv *env, jclass, jlong mr
             run(enc, f, @"skyKernel", gSkyOut, @[ gSkyOut, gSkyView, gTrans, clouds ? cloud : gPlain, gSkyMap, gNoise ]);
             copy(enc, @[ gSkyOut ], @[ color ]);
             stamp(enc, f, "sky.copy");
+            return enc;
         }, &gSkyMs, k);
         if (!sent) return nullptr;  // the GPU is seconds behind: this frame keeps what was there
         if (bakeAir) bakedHaze = k[K_SKY + 1];

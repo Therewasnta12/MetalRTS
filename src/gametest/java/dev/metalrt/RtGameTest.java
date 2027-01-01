@@ -52,7 +52,7 @@ public class RtGameTest implements FabricClientGameTest {
     @Override
     public void runTest(ClientGameTestContext context) {
         interpolationGate();
-        if (System.getenv("METALRT_PROFILE") != null || System.getenv("METALRT_CINE") != null) return;  // other tests own those runs
+        if (System.getenv("METALRT_PROFILE") != null || System.getenv("METALRT_CINE") != null || System.getenv("METALRT_UPSCALE") != null) return;  // other tests own those runs
         if (System.getenv("METALRT_EXCLUSIVE") != null) {
             exclusive(context);
             return;
