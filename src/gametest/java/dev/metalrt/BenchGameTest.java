@@ -475,6 +475,7 @@ public class BenchGameTest implements FabricClientGameTest {
         if (context.computeOnClient(mc -> Fluids.total) != before + 1) throw new AssertionError(name + " made no impact");
         Impact hit = context.computeOnClient(mc -> Fluids.EVENTS_ALIVE.get(Fluids.EVENTS_ALIVE.size() - 1).impact());
         System.out.println("IMPACT " + name + " " + hit);
+        if (hit.radius() > 0.4 && context.computeOnClient(mc -> Fluids.PUDDLES.isEmpty())) throw new AssertionError(name + " left no puddle");
         for (int t : new int[] { 3, 6, 16 }) {
             context.waitTicks(t == 3 ? 3 : t == 6 ? 3 : 10);
             context.takeScreenshot("fluid-" + name + "-t" + t);

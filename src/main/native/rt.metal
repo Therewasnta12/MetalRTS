@@ -689,6 +689,8 @@ struct Fluids {
     float4 info;  // events, bubble sizes, heat haze, lava deformation
     float4 more;  // ripples, splash style (0 droplets, 1 ring, 2 both), water splash on, lava splash on
     FluidEvent ev[16];
+    float4 wet;  // puddles
+    float4 puddle[32];  // two each: surface point and reach; how far dried (0..1), kind, seed, sky light
 };
 
 // Rings of every water impact at a point of the surface, added up: x height, yz slope, w froth.
@@ -721,6 +723,30 @@ static float4 ripples(constant Fluids& f, float3 p) {
         sum.x += bowl;
         sum.yz -= out * bowl * 2 * r / q;
         sum.w += e.d.z * exp(-r * r / (q * (1.8 + 1.5 * t))) * exp(-t / (0.3 + 0.6 * R)) * saturate(R * 2);
+    }
+    return sum;
+}
+
+// How much of the ground here a splash has covered: x water, y lava, z how far that lava has cooled.
+// A puddle draws back towards where it came from and breaks into patches as it goes.
+static float3 puddles(constant Fluids& f, float3 p, float2 world, thread float& sky) {
+    float3 sum = 0;
+    sky = 0;
+    for (int i = 0; i < int(f.wet.x); i++) {
+        float4 at = f.puddle[2 * i], a = f.puddle[2 * i + 1];
+        float up = p.y - at.y;
+        if (up < -0.05 || up > 1.3) continue;  // below the surface, or higher than spray lands
+        float reach = at.w * (1 - a.x * a.x), r = length(p.xz - at.xz);
+        if (r > reach * 1.4) continue;
+        float ragged = vnoise(world + a.z * 17, int2(1801, 1693), 0) - 0.5;
+        float cover = smoothstep(reach, reach * 0.7, r + ragged * reach * 0.8) * smoothstep(1.3, 0.9, up);
+        cover *= smoothstep(a.x - 0.3, a.x, vnoise(world * 2.3, int2(331, 307), 0) + 0.15);  // dries in patches
+        if (a.y == 1) {
+            if (cover > sum.y) sum.yz = float2(cover, a.x);
+        } else if (cover * (1 - smoothstep(0.7, 1.0, a.x)) > sum.x) {
+            sum.x = cover * (1 - smoothstep(0.7, 1.0, a.x));
+            sky = a.w;
+        }
     }
     return sum;
 }
@@ -2513,6 +2539,17 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
                 // without our sky nothing fogs this later (the Nether): fade into the game's own fog sooner
                 c = mix(melt, c, smoothstep(k.sky.x > 0.5 ? 64.0 : 24.0, 96.0, t));
             }
+        }
+        if (fluids.wet.x > 0 && !waterPx && !glowing && u.p5.w < 0.5 && dist < 64 && normalize(nearGeom.xyz).y > 0.7) {
+            float3 p = u.camOff.xyz + ray_ * dist;
+            float lit;
+            float3 spill = puddles(fluids, p, p.xz + u.p6.xy, lit);
+            if (spill.x > 0) {
+                float sheen = 0.06 + 0.5 * pow(1 - saturate(-ray_.y), 5.0);
+                float3 sky = min(u.ambient.rgb + u.skyLight.rgb * lit, 1.0) * float3(0.6, 0.75, 0.9);
+                c = mix(c, c * float3(0.55, 0.65, 0.75) * (1 - sheen) + sky * sheen, spill.x);
+            }
+            if (spill.y > 0) c = mix(c, molten(mix(0.6, 0.08, spill.z)), spill.y);
         }
         c = mix(exact ? vanilla : base, c, near);
     }

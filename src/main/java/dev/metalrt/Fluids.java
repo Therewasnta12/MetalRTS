@@ -11,6 +11,7 @@ import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.material.FluidState;
@@ -48,9 +49,17 @@ final class Fluids {
     }
 
     static final List<Event> EVENTS_ALIVE = new ArrayList<>();
+    /** Fluid a splash left on the ground around it. The shader decides which ground that is. */
+    record Puddle(double x, double y, double z, int kind, float from, float reach, float life, float seed, float sky, long born) {
+        float dried(long now) {
+            return (now - born) / 1e9f / life;
+        }
+    }
+
+    static final List<Puddle> PUDDLES = new ArrayList<>();
     static int total;  // impacts since the start, for the tests
     private static final Map<Integer, Track> TRACKS = new HashMap<>();
-    private static final ByteBuffer BUFFER = ByteBuffer.allocateDirect(32 + MAX * 80).order(ByteOrder.nativeOrder());
+    private static final ByteBuffer BUFFER = ByteBuffer.allocateDirect(48 + MAX * (80 + 32)).order(ByteOrder.nativeOrder());
     private static ClientLevel level;
     private static volatile boolean running;
     private static boolean lavaNear;
@@ -78,6 +87,7 @@ final class Fluids {
         level = null;
         TRACKS.clear();
         EVENTS_ALIVE.clear();
+        PUDDLES.clear();
     }
 
     /** Once per game tick while ray tracing is running. */
@@ -258,6 +268,27 @@ final class Fluids {
         EVENTS_ALIVE.add(new Event(x, y, z, kind, i, length > 1e-4 ? dx / length : 1, length > 1e-4 ? dz / length : 0,
                 (float) Math.random(), level.getBrightness(LightLayer.SKY, above) / 15f, level.getBrightness(LightLayer.BLOCK, above) / 15f,
                 drops, life, now));
+        if (kind != STEAM && Config.on(kind == WATER ? "waterSplash" : "lavaSplash")) spill(x, y, z, kind, i, now);
+    }
+
+    private static void spill(double x, double y, double z, int kind, Impact i, long now) {
+        float reach = (float) Math.min(i.radius() + 1.2 * i.height(), 5);
+        if (reach < 0.4) return;  // a feather throws nothing ashore
+        float from = 0, seed = (float) Math.random();
+        // hitting the same spot again tops the puddle up
+        for (Puddle p : PUDDLES)
+            if (p.kind == kind && Math.abs(p.y - y) < 0.5 && Math.hypot(p.x - x, p.z - z) < 1) {
+                from = p.reach;
+                seed = p.seed;
+                reach = Math.max(reach, p.reach);
+                PUDDLES.remove(p);
+                break;
+            }
+        if (PUDDLES.size() >= MAX) PUDDLES.remove(0);
+        // seconds: lava creeps back or crusts over, water soaks away, almost at once in the Nether
+        float life = kind == LAVA ? 15 : level.dimension() == Level.NETHER ? 4 : 30;
+        PUDDLES.add(new Puddle(x, y, z, kind, from, reach, life, seed,
+                level.getBrightness(LightLayer.SKY, BlockPos.containing(x, y + 0.6, z)) / 15f, now));
     }
 
     /** Glow of fresh melt: x, y, z, strength per lava impact, fading as it cools. */
@@ -297,6 +328,14 @@ final class Fluids {
             put(v.drops, (float) i.drop(), Math.min(0.17f * r, 0.2f), v.life);
             // deep water waves: the speed follows from the length
             put((float) Math.sqrt(Impact.G * wave / (2 * Math.PI)) * Config.pct("rippleSpeed"), wave, (float) i.breakup(), v.block);
+        }
+        PUDDLES.removeIf(p -> p.dried(now) >= 1);
+        BUFFER.position(32 + MAX * 80);  // after the whole event array
+        put(PUDDLES.size(), 0, 0, 0);
+        for (Puddle p : PUDDLES) {
+            put((float) (p.x - originX), (float) (p.y - originY), (float) (p.z - originZ),
+                    p.from + (p.reach - p.from) * Math.min((now - p.born) / 8e8f, 1));
+            put(p.dried(now), p.kind, p.seed, p.sky);
         }
         Native.setFluids(BUFFER, BUFFER.position());
     }
