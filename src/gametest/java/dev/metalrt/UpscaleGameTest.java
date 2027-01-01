@@ -70,7 +70,7 @@ public class UpscaleGameTest implements FabricClientGameTest {
             shot(context, "upscale-resized", 67);
 
             Config.set("frameGen", 1);
-            context.runOnClient(mc -> mc.options.framerateLimit().set(30));
+            context.runOnClient(mc -> mc.options.framerateLimit().set(260));
             context.waitTicks(40);
             int before = MetalRT.generatedFrames();
             for (int i = 0; i < 20; i++) {
