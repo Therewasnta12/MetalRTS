@@ -40,7 +40,7 @@ final class Native {
     /** Fluid impacts for the next frames; see struct Fluids in rt.metal. */
     static native void setFluids(ByteBuffer data, int bytes);
 
-    static native void setEntities(ByteBuffer vertices, ByteBuffer before, int quadCount);
+    static native void setEntities(ByteBuffer vertices, ByteBuffer before, int quadCount, int anvilQuads);
 
     static native void hand(long mrContext, long colorTexture, long depthTexture, ByteBuffer invViewProj);
 

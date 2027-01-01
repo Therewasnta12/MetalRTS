@@ -113,8 +113,8 @@ static const int kConstants[] = {0, 1, 2, 4, 8, 16};
 static std::atomic<float> gGpuMs{0};
 static std::vector<float> gFluids;  // struct Fluids in rt.metal
 static id<MTLRenderPipelineState> gDropPipe, gCrownPipe, gRingPipe;
-static const NSUInteger kFluidsAt = 3072, kFluidsMax = 32 + 16 * 80;  // in the constants buffer
-static const NSUInteger kGlassAt = 4608, kGlassMax = 64;  // glassOnScreen: how many, then a float4 each
+static const NSUInteger kFluidsAt = 3072, kFluidsMax = 48 + 16 * (80 + 32);  // in the constants buffer
+static const NSUInteger kGlassAt = 5120, kGlassMax = 64;  // glassOnScreen: how many, then a float4 each
 static_assert(kFluidsAt + kFluidsMax <= kGlassAt, "fluid and glass data overlap");
 static const NSUInteger kHolesAt = kGlassAt + 16 * (kGlassMax + 1), kHolesBytes = 16 * 32;  // leaf hole masks
 static uint8_t gHoles[kHolesBytes];
@@ -124,6 +124,7 @@ static std::vector<float> gEntityVerts;  // posed entity quads, replaced every f
 static id<MTLTexture> gWave[2], gField, gCount[2];  // water simulation, denoiser history length
 static id<MTLTexture> gMotion[2], gWorld[2], gTaa[2], gFinal, gInterp;  // anti-aliasing and frame interpolation
 static std::vector<float> gEntityPrev;
+static int gAnvilQuads;  // the first of the entity quads
 static Frame gExtra[12];  // up to four a frame: sky, hand, in-between frame, restore
 static const int INFO = 192, DEBUG_VIEW = 48 + 9 * 4;  // p4.x
 static std::atomic<float> gInterpMs{0};  // index of info.x in the uniforms, set below
@@ -1043,7 +1044,8 @@ extern "C" JNIEXPORT void JNICALL JNI(setFluids)(JNIEnv *env, jclass, jobject da
     gFluids.assign(v, v + MIN((size_t)bytes, (size_t)kFluidsMax) / 4);
 }
 
-extern "C" JNIEXPORT void JNICALL JNI(setEntities)(JNIEnv *env, jclass, jobject verts, jobject before, jint quadCount) {
+extern "C" JNIEXPORT void JNICALL JNI(setEntities)(JNIEnv *env, jclass, jobject verts, jobject before, jint quadCount, jint anvilQuads) {
+    gAnvilQuads = anvilQuads;
     float *v = (float *)env->GetDirectBufferAddress(verts), *p = (float *)env->GetDirectBufferAddress(before);
     gEntityVerts.assign(v, v + (size_t)quadCount * 12);
     gEntityPrev.assign(p, p + (size_t)quadCount * 12);
@@ -1253,6 +1255,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI(release)(JNIEnv *, jclass) {
         gPendingSections = {};
         gEntityVerts = {};
         gEntityPrev = {};
+        gAnvilQuads = 0;
         gLights = {};
         gFluids = {};
         gPending = false;
@@ -1492,6 +1495,7 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         id<MTLAccelerationStructure> entities = buildEntities(build);
         if (gEntityVerts.empty()) placeholder = true;
         u[103] = gGlass;  // p8.w
+        u[223] = gAnvilQuads;  // glassLo.w
         simd_float3 lo = simd_make_float3(1e9f, 1e9f, 1e9f), hi = -lo;
         for (const Box &b : gGlassBoxes) lo = simd_min(lo, b.lo), hi = simd_max(hi, b.hi);
         for (int i = 0; i < 3; i++) u[220 + i] = lo[i] - 0.01f, u[224 + i] = hi[i] + 0.01f;  // glassLo, glassHi: panes are flat
