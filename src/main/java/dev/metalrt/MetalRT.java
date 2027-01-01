@@ -73,14 +73,13 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
             "MetalRTS is receiving some coffee", "MetalRTS is begging pebbles to fix MetalRender", "MetalRTS is chilling",
             "MetalRTS got struck by lightning", "MetalRTS died to a kernel panic", "MetalRTS is counting its photons",
             "MetalRTS is touching grass blocks", "MetalRTS is napping next to a creeper"};
-    private boolean askedMode;
 
     /** A new one every ten seconds, so it can be read. */
     private static String idleMessage() {
         return IDLE[(int) (System.nanoTime() / 10_000_000_000L % IDLE.length + IDLE.length) % IDLE.length];
     }
 
-    /** Asked on every join; Manual, or closing it, changes nothing. */
+    /** Asked once, ever; Manual, or closing it, changes nothing. */
     private static void askMode(Minecraft mc) {
         mc.gui.setScreen(new SettingsScreen(null, true));
     }
@@ -208,10 +207,10 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
                 new KeyMapping("key.metalrt.toggle", InputConstants.KEY_Y, KeyMapping.Category.MISC));
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             // the game tests drive the screens themselves
-            if (mc.level == null) askedMode = false;
-            if (!askedMode && System.getProperty("fabric.client.gametest") == null
+            if (!Config.askedMode && System.getProperty("fabric.client.gametest") == null
                     && mc.level != null && mc.player != null && mc.gui.screen() == null) {
-                askedMode = true;
+                Config.askedMode = true;
+                Config.save(); // saved when shown, so quitting on the question counts
                 askMode(mc);
             }
             while (menuKey.consumeClick()) {

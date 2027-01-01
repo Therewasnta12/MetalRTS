@@ -386,6 +386,9 @@ final class Config {
         return FabricLoader.getInstance().getConfigDir().resolve("metalrt.json");
     }
 
+    /** The recommended or manual question has been shown. */
+    static boolean askedMode;
+
     static void load() {
         int preset = 2;
         try {
@@ -402,6 +405,7 @@ final class Config {
         for (String key : List.of("clouds", "cloudQuality", "cloudShadows", "fog", "fogQuality", "fogShafts", "precipQuality")) VALUES.put(key, suited.get(key));
         try {
             JsonObject json = new Gson().fromJson(Files.readString(file()), JsonObject.class);
+            askedMode = json.has("askedMode");
             for (Setting s : SETTINGS) {
                 if (json.has(s.key())) VALUES.put(s.key(), Math.clamp(json.get(s.key()).getAsInt(), s.min(), s.max()));
                 if (json.has("edits") && json.getAsJsonObject("edits").has(s.key()))
@@ -416,6 +420,7 @@ final class Config {
         try {
             JsonObject json = new Gson().toJsonTree(VALUES).getAsJsonObject();
             json.add("edits", new Gson().toJsonTree(EDITS));
+            if (askedMode) json.addProperty("askedMode", true);
             Files.writeString(file(), json.toString());
         } catch (IOException e) {
             MetalRT.LOG.warn("Could not save config", e);
