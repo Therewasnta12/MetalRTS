@@ -205,6 +205,9 @@ public class RtGameTest implements FabricClientGameTest {
             server.runCommand("fill -5 -61 6 5 -61 15 minecraft:ice");
             server.runCommand("tp @a 0 -58 2 0 22");
             views(context, "ice");
+            // ice writes no depth; lit by the record of the block behind it, it burns out to white
+            double off = white(context, "ice-off-check", 0), on = white(context, "ice-on-check", 1);
+            if (on > off + 0.02) throw new AssertionError("ice burns out: white share " + on + " with RT, " + off + " without");
             server.runCommand("gamemode spectator @a");
             for (String dimension : new String[] {"the_nether", "the_end"}) {
                 String in = "execute in minecraft:" + dimension + " run ";
@@ -347,6 +350,24 @@ public class RtGameTest implements FabricClientGameTest {
         Config.set("debug", 3);
         shot(context, name + "-shadow");
         Config.set("debug", 0);
+    }
+
+    /** Share of near-white pixels where the ice pool lies on screen. */
+    private static double white(ClientGameTestContext context, String name, int enabled) {
+        Config.set("enabled", enabled);
+        context.waitTicks(40);
+        try {
+            var image = javax.imageio.ImageIO.read(context.takeScreenshot(name).toFile());
+            int w = image.getWidth(), h = image.getHeight(), count = 0, total = 0;
+            for (int y = h * 43 / 100; y < h * 77 / 100; y++)
+                for (int x = w / 5; x < w * 4 / 5; x++, total++) {
+                    int c = image.getRGB(x, y);
+                    if ((c >> 16 & 255) > 230 && (c >> 8 & 255) > 230 && (c & 255) > 230) count++;
+                }
+            return (double) count / total;
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
     }
 
     private static void shot(ClientGameTestContext context, String name) {

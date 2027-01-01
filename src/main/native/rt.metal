@@ -16,7 +16,7 @@ struct Uniforms {
     float4 skyColor;    // rgb, w sky strength
     float4 p0;          // bounces, samples, aoRadius, aoStrength
     float4 p1;          // giStrength, shadowMode, softness, shadowStrength
-    float4 p2;          // reflections (1 water only, 2 all), reflStrength, pbr, bloomStrength
+    float4 p2;          // reflections (1 water and ice only, 2 all), reflStrength, pbr, bloomStrength
     float4 p3;          // bloomThreshold, exposure, saturation, tonemap
     float4 p4;          // debugView, emissiveStrength, temporal, shadowMapExtent
     float4 p5;          // waterReflections, contrast, vignette, eye in water
@@ -1343,7 +1343,7 @@ kernel void traceKernel(constant Uniforms& u [[buffer(0)]], instance_acceleratio
 
     bool water = water_;
     // roughness for the composite; 1 means no reflection
-    bool shiny = u.p2.x > 0.5 && (water ? u.p5.x > 0.5 : u.p2.x > 1.5 && !surf.water && u.p2.z > 0.5 && !foliage);
+    bool shiny = u.p2.x > 0.5 && (water ? u.p5.x > 0.5 : (u.p2.x > 1.5 || surf.ice) && !surf.water && u.p2.z > 0.5 && !foliage);
 
     if (surf.hit && surf.leaves && sun > 0 && u.sunColor.w > 0.5)  // sunlight shining through leaves
         gi += u.sunColor.rgb * sun * pow(saturate(dot(v, u.sunDir.xyz)), 3.0) * 0.6 * u.p7.w;  // tinted by the leaf texture
@@ -1566,6 +1566,7 @@ static bool sharedSurface(constant Uniforms& u, texture2d<float, access::read> g
     at = {};
     at.surf.hit = true;
     at.surf.water = water;
+    at.surf.ice = ice;
     at.surf.emit = tag > 3.5;
     at.surf.metal = at.metal = water ? 0.02 : tag > 2.5 && tag < 3.5 ? 1 : tag < 1.5 ? tag - 1 : 0.04;
     at.n = n;
@@ -1720,7 +1721,7 @@ kernel void reflectKernel(constant Uniforms& u [[buffer(0)]], instance_accelerat
     }
     bool water = at.surf.hit && at.surf.water;
     bool waterOn = water && u.p5.x > 0.5 && u.p5.w < 0.5;
-    if (!waterOn && (water || u.p2.x < 1.5 || u.p2.z < 0.5 || at.foliage || !at.surf.hit || reflFade(at.rough) <= 0)) return;
+    if (!waterOn && (water || (u.p2.x < 1.5 && !at.surf.ice) || u.p2.z < 0.5 || at.foliage || !at.surf.hit || reflFade(at.rough) <= 0)) return;
 
     float3 n = at.n, v = at.v;
     // far ripples are smaller than a traced pixel: flatten them, or the mirrored shore breaks into squares
@@ -2335,7 +2336,9 @@ kernel void composite(constant Uniforms& u [[buffer(0)]],
             fall = t > 0 && (dist < 0 || t < dist - 0.05);
         }
         uint key = uint(round(src.a * 255));  // record.metal's; everything else drawn is opaque
-        bool exact = u.p13.y > 0.5 && !waterPx && !fall && tag < 3.5 && key < 254 && !isSky(d);
+        // See-through ice writes no depth either: the alpha under it is the block's behind, and would light the ice by that.
+        bool ice = tag > 1.2 && tag < 1.5;
+        bool exact = u.p13.y > 0.5 && !waterPx && !fall && !ice && tag < 3.5 && key < 254 && !isSky(d);
         float3 vanilla = c;
         if (exact) {
             // shortcut: translucent particles in front raise alpha, so the light reads as brighter; needs their coverage to undo
