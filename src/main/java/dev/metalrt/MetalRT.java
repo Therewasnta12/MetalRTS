@@ -352,6 +352,9 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         }
     }
 
+    /** For UpscaleGameTest: every upscale fails. */
+    static boolean failUpscale;
+
     /** The level is done: scale it into the window, before the hand and HUD. */
     public static void endLevel(RenderTarget window) {
         var self = instance;
@@ -361,14 +364,19 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
             // also flushes the window's pending clear, which would otherwise wipe the result
             long context = SiliconRTSKit.submit(self.low.getColorTexture(), window.getColorTexture());
             long to = SiliconRTSKit.colorTexture(window);
-            if (Native.upscale(context, SiliconRTSKit.colorTexture(self.low), to)) {
+            boolean scaled = !failUpscale && Native.upscale(context, SiliconRTSKit.colorTexture(self.low), to);
+            if (scaled) {
                 self.colorHandle = to;  // interpolation works on what is shown
             } else {
-                self.upscaleFailed = true;
                 self.rendered = false;
-                LOG.error("MetalFX upscaling failed, rendering at native resolution");
+                if (!failUpscale) {
+                    self.upscaleFailed = true;
+                    LOG.error("MetalFX upscaling failed, rendering at native resolution");
+                }
             }
             SiliconRTSKit.endPass();
+            // the level is only in the small target: stretch it over the window with Minecraft's own blit
+            if (!scaled) self.low.blitAndBlendToTexture(window.getColorTextureView(), window.getDepthTextureView());
         } catch (ReflectiveOperationException e) {
             self.fail(e.toString());
         }
