@@ -20,6 +20,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.debug.DebugScreenEntries;
 import net.minecraft.client.gui.components.debug.DebugScreenEntryStatus;
 import net.minecraft.client.gui.screens.ConfirmScreen;
+import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -82,6 +83,8 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
     private static String idleMessage() {
         return IDLE[(int) (System.nanoTime() / 10_000_000_000L % IDLE.length + IDLE.length) % IDLE.length];
     }
+
+    private static boolean warned;
 
     /** Asked once, ever; Manual, or closing it, changes nothing. */
     private static void askMode(Minecraft mc) {
@@ -214,6 +217,11 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
                 new KeyMapping("key.metalrt.toggle", InputConstants.KEY_Y, KeyMapping.Category.MISC));
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             // the game tests drive the screens themselves
+            if (!warned && System.getProperty("fabric.client.gametest") == null && mc.gui.overlay() == null
+                    && (mc.gui.screen() instanceof TitleScreen || mc.gui.screen() == null && mc.level != null)) {
+                warned = true; // every launch, once the loading splash is gone (or in a directly joined world)
+                mc.gui.setScreen(new WarningScreen(mc.gui.screen()));
+            }
             if (!Config.askedMode && System.getProperty("fabric.client.gametest") == null
                     && mc.level != null && mc.player != null && mc.gui.screen() == null) {
                 Config.askedMode = true;
