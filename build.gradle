@@ -152,6 +152,20 @@ tasks.register('testRtskit', Exec) {
     commandLine nativeDir.get().file('test/rtskit_test').asFile.path, nativeDir.get().file('lib/metalrt.metallib').asFile.path
 }
 
+// The in-between frame and the present shader against a made-up scene; needs a Metal GPU, not the game.
+tasks.register('buildInterpTest', Exec) {
+    inputs.file 'src/test/native/interp_test.mm'
+    outputs.file nativeDir.map { it.file('test/interp_test') }
+    doFirst { nativeDir.get().dir('test').asFile.mkdirs() }
+    commandLine 'xcrun', '--sdk', 'macosx', 'clang++', '-arch', 'arm64', '-std=c++17', '-fobjc-arc', '-O2', '-Wall',
+            '-framework', 'Metal', '-framework', 'Foundation', 'src/test/native/interp_test.mm',
+            '-o', nativeDir.get().file('test/interp_test').asFile.path
+}
+tasks.register('testInterp', Exec) {
+    dependsOn 'buildInterpTest', 'compileMetallib'
+    commandLine nativeDir.get().file('test/interp_test').asFile.path, nativeDir.get().file('lib/metalrt.metallib').asFile.path
+}
+
 // Sky and clouds rendered without the game; writes build/sky.png to look at.
 tasks.register('buildCinematicTest', Exec) {
     inputs.file 'src/test/native/cinematic_test.mm'

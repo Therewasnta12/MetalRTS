@@ -2879,6 +2879,16 @@ kernel void taaKernel(constant Uniforms& u [[buffer(0)]],
     out.write(float4(saturate(result), here.a), id);
 }
 
+// The finished picture onto a drawable, upright and opaque as MetalRender's own present draws it.
+struct PresentOut { float4 position [[position]]; float2 uv; };
+vertex PresentOut presentVertex(uint id [[vertex_id]]) {
+    float2 uv = float2(id == 1 ? 2 : 0, id == 2 ? 2 : 0);
+    return {float4(uv * 2 - 1, 0, 1), uv};
+}
+fragment float4 presentFragment(PresentOut in [[stage_in]], texture2d<float> picture [[texture(0)]]) {
+    return float4(picture.sample(sampler(filter::nearest, address::clamp_to_edge), in.uv).rgb, 1);
+}
+
 // The frame half way between the previous and the current one: each pixel follows the motion both ways.
 kernel void interpKernel(texture2d<float, access::read> final_ [[texture(0)]],   // what was about to be shown
                          texture2d<float, access::read> world [[texture(1)]],    // current, before hand and GUI
@@ -2899,11 +2909,21 @@ kernel void interpKernel(texture2d<float, access::read> final_ [[texture(0)]],  
     int2 msize = int2(motion.get_width(), motion.get_height());  // smaller than the world when upscaled
     float2 mscale = float2(msize) / fsize;
     auto at = [&](float2 q) { return motion.read(uint2(clamp(int2(q * mscale), int2(0), msize - 1))); };
-    constexpr float2 seeds[5] = {float2(0, 0), float2(24, 0), float2(-24, 0), float2(0, 24), float2(0, -24)};
-    float2 best = p, bestMotion = 0, far = p;
-    float nearest = 1e9, farthest = -1, expected = -1;
-    for (int k = 0; k < 5; k++) {
-        float4 m = at(p + seeds[k]);
+    // near and far rings: anything over about 8 pixels wide that moves up to about 50 a frame is found
+    constexpr float2 seeds[13] = {float2(0, 0), float2(8, 0), float2(-8, 0), float2(0, 8), float2(0, -8), float2(26, 0), float2(-26, 0),
+                                  float2(0, 26), float2(0, -26), float2(18, 18), float2(-18, 18), float2(18, -18), float2(-18, -18)};
+    float2 best = p, bestMotion = 0;
+    float4 far = float4(0, 0, -1, -1);
+    float nearest = 1e9, expected = -1;
+    float4 seed[13];
+    bool agree = true;  // all moving alike would only find the same pixel five times
+    for (int k = 0; k < 13; k++) {
+        seed[k] = at(p + seeds[k]);
+        agree = agree && length((seed[k].xy - seed[0].xy) * fsize) < 1;
+        if (seed[k].w > far.w) far = seed[k];
+    }
+    for (int k = 0; k < (agree ? 1 : 13); k++) {
+        float4 m = seed[k];
         float2 q = p;
         for (int i = 0; i < 3; i++) {
             q = p + m.xy * fsize * 0.5;
@@ -2915,19 +2935,15 @@ kernel void interpKernel(texture2d<float, access::read> final_ [[texture(0)]],  
             bestMotion = m.xy;
             expected = m.z;
         }
-        float4 s = at(p + seeds[k]);
-        if (s.w > farthest) {
-            farthest = s.w;
-            far = s.xy;
-        }
     }
-    if (nearest > 1e8) {  // a hole: take the background's movement
-        bestMotion = far;
-        best = p + far * fsize * 0.5;
-        expected = at(best).z;
+    bool hole = nearest > 1e8;
+    if (hole) {  // take the background, from whichever picture has it uncovered
+        bestMotion = far.xy;
+        best = p + far.xy * fsize * 0.5;
+        expected = far.z;
     }
     float2 cur = best / fsize, old = cur - bestMotion;
-    bool curOk = all(cur > 0) && all(cur < 1);
+    bool curOk = all(cur > 0) && all(cur < 1) && (!hole || sameDepth(at(best).w, far.w));
     bool oldOk = all(old > 0) && all(old < 1) && expected > 0 && sameDepth(before.read(uint2(clamp(int2(old * float2(msize)), int2(0), msize - 1))).w, expected);
     float3 b = previous.sample(sm, old).rgb;
     // the current image is sampled bilinearly by hand, matching the previous one
@@ -2935,7 +2951,9 @@ kernel void interpKernel(texture2d<float, access::read> final_ [[texture(0)]],  
     int2 i = int2(floor(c));
     auto px = [&](int2 o) { return world.read(uint2(clamp(i + o, int2(0), size - 1))).rgb; };
     float3 a = mix(mix(px(int2(0, 0)), px(int2(1, 0)), f.x), mix(px(int2(0, 1)), px(int2(1, 1)), f.x), f.y);
-    float3 result = curOk && oldOk ? (a + b) * 0.5 : curOk ? a : oldOk ? b : shown.rgb;
+    // the same surface looking this different: a particle, rain or a light the motion does not know; half of each would show it twice
+    float old_ = 0.5 * (1 - smoothstep(0.15, 0.35, length(a - b)));
+    float3 result = curOk && oldOk ? mix(a, b, old_) : curOk ? a : oldOk ? b : shown.rgb;
     out.write(float4(result, shown.a), id);
 }
 

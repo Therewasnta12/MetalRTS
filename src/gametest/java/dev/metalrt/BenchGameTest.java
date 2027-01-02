@@ -15,7 +15,7 @@ public class BenchGameTest implements FabricClientGameTest {
 
     @Override
     public void runTest(ClientGameTestContext context) {
-        if (System.getenv("METALRT_PROFILE") == null || "mesh".equals(System.getenv("METALRT_BENCH")) || "colour".equals(System.getenv("METALRT_BENCH")) || System.getenv("METALRT_CINE") != null && System.getenv("METALRT_BENCH") == null) return;
+        if (System.getenv("METALRT_PROFILE") == null || System.getenv("METALRT_INTERP") != null || "mesh".equals(System.getenv("METALRT_BENCH")) || "colour".equals(System.getenv("METALRT_BENCH")) || System.getenv("METALRT_CINE") != null && System.getenv("METALRT_BENCH") == null) return;
         boolean delay = "delay".equals(System.getenv("METALRT_BENCH"));
         boolean shipped = delay || "shipped".equals(System.getenv("METALRT_BENCH"));
         apply(shipped ? "emAuto=0" : BASE);  // these run at the settings a new install gets

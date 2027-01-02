@@ -44,9 +44,17 @@ final class Native {
 
     static native void hand(long mrContext, long colorTexture, long depthTexture, ByteBuffer invViewProj);
 
-    static native boolean interpolate(long mrContext, long colorTexture);
+    /** Writes the frame between the last two into {@code out}. False: none to show, or the display is not synced. */
+    static native boolean interpolate(long mrContext, long colorTexture, long out, long layer);
 
-    static native void restore(long mrContext, long colorTexture);
+    /** Presents the finished picture once the in-between one has been up for {@code hold} seconds, without waiting. False: it cannot. */
+    static native boolean presentReal(long layer, double hold);
+
+    /** A real frame not presented by now is out of date. */
+    static native void dropReal();
+
+    /** How many of those the display has shown. */
+    static native int realShown();
 
     /** Readies MetalFX Spatial from width x height to the window texture; 0 frees it. False: render native. */
     static native boolean prepareUpscale(long windowTexture, long windowDepth, int width, int height, boolean temporal);

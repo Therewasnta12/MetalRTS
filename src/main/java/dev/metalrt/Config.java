@@ -90,7 +90,7 @@ final class Config {
                 "Native resolution", "MetalFX Spatial", "MetalFX Temporal");
         slider("upscaleScale", "Internal resolution", 50, 100, 67, "%", "Used by MetalFX upscaling. Lower is faster and softer.");
         toggle("frameGen", "Frame interpolation", false,
-                "Shows an in-between frame before each real one, only while the game is below half your Max Framerate (60 FPS at a cap of 120). Syncs to the display while it runs; adds a little delay.");
+                "Shows an in-between frame before each real one, only while the game is below half your Max Framerate and half the screen's refresh rate (30 FPS at 60 Hz). Syncs to the display while it runs; adds about half a frame of delay.");
         toggle("autoQuality", "Automatic quality", false, "Lowers clouds, fog, rays and bounces to hold the frame rate. Never turns anything on.");
         slider("targetFps", "Frame rate to hold", 30, 120, 60, " fps", "Used by Automatic quality.");
         toggle("mfxDenoise", "MetalFX denoiser", false,

@@ -138,11 +138,11 @@ public class UpscaleGameTest implements FabricClientGameTest {
 
             Config.set("frameGen", 1);
             context.runOnClient(mc -> mc.options.framerateLimit().set(260));
-            context.waitTicks(40);
+            InterpGameTest.slowTicks(context, 130);
             int before = MetalRT.generatedFrames();
             for (int i = 0; i < 20; i++) {
                 server.runCommand("tp @a " + i * 0.1 + " -59 0 " + i + " 20");
-                context.waitTicks(1);
+                InterpGameTest.slowTicks(context, 1);
             }
             context.takeScreenshot("upscale-interpolating");
             int made = MetalRT.generatedFrames() - before;
