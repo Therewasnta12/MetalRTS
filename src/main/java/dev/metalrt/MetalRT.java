@@ -39,7 +39,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
-    static final Logger LOG = LoggerFactory.getLogger("MetalRT");
+    public static final Logger LOG = LoggerFactory.getLogger("MetalRT");
 
     private final SceneMesher mesher = new SceneMesher();
     private final EntityShadows entities = new EntityShadows();

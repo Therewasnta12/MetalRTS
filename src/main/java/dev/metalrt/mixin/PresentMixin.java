@@ -10,6 +10,7 @@ import net.minecraft.client.renderer.GameRenderer;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyArg;
@@ -23,6 +24,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public class PresentMixin {
     @Shadow @Final private GpuSurface windowSurface;
     @Shadow @Final public GameRenderer gameRenderer;
+
+    @Unique private boolean metalrt$warned;
 
     @ModifyArg(method = "renderFrame", index = 1, at = @At(value = "INVOKE",
             target = "Lcom/mojang/renderpearl/api/device/GpuSurface;blitFromTexture(Lcom/mojang/renderpearl/api/commands/CommandEncoder;Lcom/mojang/renderpearl/api/textures/GpuTextureView;)V"))
@@ -41,6 +44,8 @@ public class PresentMixin {
             encoder.submit();
             windowSurface.present();
         } catch (Exception e) {  // a resize between the two presents: the next frame recovers
+            if (!metalrt$warned) MetalRT.LOG.warn("Could not present the real frame", e);
+            metalrt$warned = true;
         }
     }
 }

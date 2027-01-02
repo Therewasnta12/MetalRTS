@@ -2940,7 +2940,8 @@ kernel void interpKernel(texture2d<float, access::read> final_ [[texture(0)]],  
     if (hole) {  // take the background, from whichever picture has it uncovered
         bestMotion = far.xy;
         best = p + far.xy * fsize * 0.5;
-        expected = far.z;
+        float4 here = at(best);  // its own depth, unless something in front still covers it
+        expected = sameDepth(here.w, far.w) ? here.z : far.z;
     }
     float2 cur = best / fsize, old = cur - bestMotion;
     bool curOk = all(cur > 0) && all(cur < 1) && (!hole || sameDepth(at(best).w, far.w));
