@@ -11,7 +11,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.Arrays;
 
-/** MetalFX Spatial against native, through Emergency Mode, a resize, interpolation and a second world. METALRT_UPSCALE=1. */
+/** MetalFX Spatial and Temporal against native, through Emergency Mode, a resize, interpolation and a second world. METALRT_UPSCALE=1. */
 public class UpscaleGameTest implements FabricClientGameTest {
     @Override
     public void runTest(ClientGameTestContext context) {
@@ -26,7 +26,7 @@ public class UpscaleGameTest implements FabricClientGameTest {
         return "1".equals(env);
     }
 
-    private static final String[] CHANGED = { "upscaler", "upscaleScale", "emergency", "enabled", "frameGen" };
+    private static final String[] CHANGED = { "upscaler", "upscaleScale", "emergency", "enabled", "frameGen", "emAuto" };
 
     /** Puts back what the body changed, also when it fails. */
     private static void restoringSettings(ClientGameTestContext context, Runnable body) {
@@ -55,7 +55,7 @@ public class UpscaleGameTest implements FabricClientGameTest {
             restoringSettings(context, () -> {
                 Config.set("upscaler", 1 - before[0]);
                 Config.set("frameGen", 1 - before[4]);
-                context.runOnClient(mc -> mc.options.framerateLimit().set(before[5] == 30 ? 60 : 30));
+                context.runOnClient(mc -> mc.options.framerateLimit().set(before[CHANGED.length] == 30 ? 60 : 30));
                 throw new AssertionError("on purpose");
             });
         } catch (AssertionError expected) {
@@ -67,6 +67,7 @@ public class UpscaleGameTest implements FabricClientGameTest {
     private static void scenario(ClientGameTestContext context) {
         Config.set("upscaler", 0);
         Config.set("upscaleScale", 67);
+        Config.set("emAuto", 0);  // a slow test machine must not switch upscaling off; Emergency Mode is tested by hand below
         try (TestSingleplayerContext world = context.worldBuilder().create()) {
             context.waitFor(mc -> Native.ready(), 2400);
             var server = world.getServer();
@@ -89,6 +90,12 @@ public class UpscaleGameTest implements FabricClientGameTest {
             shot(context, "upscale-67", 67);
             Config.set("upscaleScale", 50);
             shot(context, "upscale-50", 50);
+            Config.set("upscaler", 2);
+            shot(context, "upscale-temporal-50", 50);
+            context.getInput().resizeWindow(1280, 720);
+            shot(context, "upscale-temporal-resized", 50);
+            context.getInput().resizeWindow(854, 480);
+            Config.set("upscaler", 1);
             Config.set("upscaleScale", 67);
             context.waitTicks(20);
             MetalRT.failUpscale = true;
@@ -170,6 +177,7 @@ public class UpscaleGameTest implements FabricClientGameTest {
     /** percent 0: native resolution. */
     private static void expect(ClientGameTestContext context, int percent, String when) {
         context.runOnClient(mc -> {
+            MetalRT.LOG.info("upscale test: fps {} gpu {} {}", mc.getFps(), Native.gpuMillis(), when);
             int window = mc.gameRenderer.mainRenderTarget().width, got = MetalRT.internalWidth();
             int want = percent == 0 ? 0 : Math.round(window * percent / 100f);
             MetalRT.LOG.info("upscale test: {}: window {}, internal {}", when, window, got);

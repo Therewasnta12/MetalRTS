@@ -2777,6 +2777,12 @@ kernel void motionKernel(constant Uniforms& u [[buffer(0)]],
     out.write(float4(motion, !known ? -1 : sky_ ? 1e5 : length(was), dist), id);
 }
 
+// The Temporal upscaler wants the motion alone, in two channels.
+kernel void upMotionKernel(texture2d<float, access::read> motion [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
+                           uint2 id [[thread_position_in_grid]]) {
+    out.write(float4(motion.read(id).xy, 0, 0), id);
+}
+
 // What the MetalFX denoiser asks to know about each ray pixel. Depth is reversed: near / distance, sky 0.
 // shortcut: motion is the camera's only, so moving entities can trail; add their vertices as motionKernel does if they do
 kernel void guideKernel(constant Uniforms& u [[buffer(0)]], texture2d<float, access::read> geom [[texture(0)]],

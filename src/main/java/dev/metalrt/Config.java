@@ -40,7 +40,8 @@ final class Config {
     private static final Map<String, String> BOOSTS = Map.of("autoScale", "saves a lot in large windows",
             "autoQuality", "lowers clouds, fog and rays only while frames are slow", "restLight", "saves some GPU, new light may show late",
             "gentleUploads", "less stutter while flying, new land appears later", "viewFirst", "what is ahead loads first",
-            "fluidLod", "saves a little on splashes", "frameGen", "smoother below 30 fps, adds input delay");
+            "fluidLod", "saves a little on splashes",
+            "upscaler", "saves a lot: draws the world smaller and rebuilds it with MetalFX", "frameGen", "smoother below 30 fps, adds input delay");
     /** 0 leaves everything as chosen, 1 is the cheapest automatic quality goes. */
     static float relief;
     private static String section;
@@ -85,9 +86,9 @@ final class Config {
         section = "Optimization";
         choice("renderScale", "Ray resolution", 2, "Quarter is about 3x faster than Half; reflections are softer.", "Full", "Half", "Quarter");
         toggle("autoScale", "Lower ray resolution in large windows", true, "Above about 1440p, trace one step coarser. Softer effects, faster fullscreen.");
-        choice("upscaler", "Upscaling", 0, "MetalFX Spatial draws the world smaller and scales it to the window; hand and HUD stay sharp. Works while ray tracing is on.",
-                "Native resolution", "MetalFX Spatial");
-        slider("upscaleScale", "Internal resolution", 50, 100, 67, "%", "Used by MetalFX Spatial. Lower is faster and softer.");
+        choice("upscaler", "Upscaling", 0, "MetalFX Spatial draws the world smaller and scales it to the window; hand and HUD stay sharp. Temporal also uses earlier frames, so it shimmers less, replaces anti-aliasing and traces at Half resolution or better. Works while ray tracing is on.",
+                "Native resolution", "MetalFX Spatial", "MetalFX Temporal");
+        slider("upscaleScale", "Internal resolution", 50, 100, 67, "%", "Used by MetalFX upscaling. Lower is faster and softer.");
         toggle("frameGen", "Frame interpolation", false,
                 "Shows an in-between frame before each real one, only while the game is below half your Max Framerate (60 FPS at a cap of 120). Syncs to the display while it runs; adds a little delay.");
         toggle("autoQuality", "Automatic quality", false, "Lowers clouds, fog, rays and bounces to hold the frame rate. Never turns anything on.");
@@ -356,7 +357,8 @@ final class Config {
     static Map<String, String> advisable() {
         Map<String, String> ask = new LinkedHashMap<>();
         for (Setting s : SETTINGS) {
-            boolean on = PRESETS.get(suitedPreset).getOrDefault(s.key(), VALUES.get(s.key())) != 0;
+            // upscaling is decided afresh, whatever the player had
+            boolean on = !s.key().equals("upscaler") && PRESETS.get(suitedPreset).getOrDefault(s.key(), VALUES.get(s.key())) != 0;
             String note = (on ? ADVISABLE : BOOSTS).get(s.key());
             if (note != null) ask.put(s.key(), note);
         }
@@ -376,10 +378,12 @@ final class Config {
         VALUES.put("preset", suitedPreset);
         EDITS.clear();
         Map<String, String> allowed = advisable();
+        // on only if the model asks for it; with no answer, on for the two lighter presets
+        EDITS.put("upscaler", picked.contains("?") && suitedPreset <= 2 ? 2 : 0);
         List<String> changes = new ArrayList<>();
         for (Setting s : SETTINGS) {
             if (!picked.contains(s.key()) || !allowed.containsKey(s.key())) continue;
-            EDITS.put(s.key(), boost(s.key()) ? 1 : 0);
+            EDITS.put(s.key(), s.key().equals("upscaler") ? 2 : boost(s.key()) ? 1 : 0);  // 2: Temporal
             changes.add(s.label() + (boost(s.key()) ? " on" : " off"));
         }
         return changes;

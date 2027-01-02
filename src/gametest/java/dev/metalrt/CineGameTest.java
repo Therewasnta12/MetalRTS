@@ -325,6 +325,12 @@ public class CineGameTest implements FabricClientGameTest {
         check(Config.on("bloom"));
         Config.set("preset", 0);
         check(Config.on("reflections") && Config.chosen("rays") == 3);
+        Config.recommend(java.util.List.of("upscaler"));  // Recommended decides upscaling both ways
+        check(Config.get("upscaler") == 2);
+        Config.recommend(java.util.List.of());
+        check(Config.get("upscaler") == 0);
+        Config.recommend(java.util.List.of("?"));  // no model: the preset decides
+        check(Config.get("upscaler") == (Config.chosen("preset") <= 2 ? 2 : 0));
         Config.set("clouds", 1);
         Config.set("preset", preset);
     }

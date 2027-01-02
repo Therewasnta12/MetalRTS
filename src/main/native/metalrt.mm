@@ -26,7 +26,7 @@ static NSArray<NSString *> *const kSun = @[ @"sunKernel" ];
 static NSArray<NSString *> *const kHand = @[ @"handPickKernel", @"handKernel" ];
 static NSArray<NSString *> *const kShadowMap = @[ @"shadowMapKernel" ];
 static NSArray<NSString *> *const kRoof = @[ @"roofKernel", @"precipKernel" ];
-static NSArray<NSString *> *const kMotion = @[ @"motionKernel", @"taaKernel", @"interpKernel" ];
+static NSArray<NSString *> *const kMotion = @[ @"motionKernel", @"taaKernel", @"interpKernel", @"upMotionKernel" ];
 static NSArray<NSString *> *const kCamera = @[ @"cameraKernel" ];
 static NSArray<NSString *> *const kDenoiser = @[ @"guideKernel", @"mergeKernel" ];
 static NSArray<NSString *> *gCore;  // set by warmUp
@@ -135,14 +135,20 @@ static id<MTL4FXSpatialScaler> gScaler;  // reflections to full resolution; nil 
 static id<MTLTexture> gSpecFull;
 static id<MTLFence> gScalerFence;
 static NSUInteger gSpecWidth = 0;
-// Full-frame MetalFX Spatial: the level is drawn small, then scaled into the window before the hand and HUD.
+// Full-frame MetalFX: the level is drawn small, then scaled into the window before the hand and HUD.
+// Spatial sees one frame; Temporal also takes depth, motion and the camera jitter, and keeps its own history.
 static id<MTL4FXSpatialScaler> gFrameScaler;
+static id<MTL4FXTemporalScaler> gTemporalScaler;
+static id<MTLTexture> gUpMotion;
+static bool gUpMotionReady, gUpReset;  // set by render(): this frame has motion vectors; history must be dropped
 static id<MTLTexture> gUpIn, gUpOut[2], gUpFinal, gUpInterp, gSaved, gHand;  // gSaved: what restore() puts back
 static id<MTLFence> gUpFence;
 static int gUpIdx = -1;  // gIdx of the frame gUpOut was last written for, -1: none
-static NSUInteger gUpTried[5];  // a refused size is not asked for again every frame
+static NSUInteger gUpTried[6];  // a refused size is not asked for again every frame
 static void dropUpscale() {
     gFrameScaler = nil;
+    gTemporalScaler = nil;
+    gUpMotion = nil;
     gUpIn = gUpOut[0] = gUpOut[1] = gUpFinal = gUpInterp = nil;
     gUpIdx = -1;
 }
@@ -1102,71 +1108,119 @@ static bool submitExtra(id<MTL4CommandQueue> queue, NSArray<id<MTLTexture>> *tex
 }
 
 // Makes, keeps or (w == 0) frees the full-frame scaler. False: draw the level at native resolution.
-extern "C" JNIEXPORT jboolean JNICALL JNI(prepareUpscale)(JNIEnv *, jclass, jlong windowHandle, jint w, jint h) {
+extern "C" JNIEXPORT jboolean JNICALL JNI(prepareUpscale)(JNIEnv *, jclass, jlong windowHandle, jlong depthHandle, jint w, jint h, jboolean temporal) {
     @autoreleasepool {
         id<MTLTexture> window = (__bridge id<MTLTexture>)(void *)windowHandle;
+        id<MTLTexture> depth = (__bridge id<MTLTexture>)(void *)depthHandle;
         if (!window || w <= 0) {
             dropUpscale();
             gUpTried[0] = 0;
             return false;
         }
         if (!gDevice) return false;  // set up by the first ray traced frame
-        const NSUInteger W = window.width, H = window.height, want[5] = {(NSUInteger)w, (NSUInteger)h, W, H, window.pixelFormat};
-        if (!memcmp(gUpTried, want, sizeof(want))) return gFrameScaler != nil;
+        const NSUInteger W = window.width, H = window.height, want[6] = {(NSUInteger)w, (NSUInteger)h, W, H, window.pixelFormat, temporal};
+        if (!memcmp(gUpTried, want, sizeof(want))) return gFrameScaler || gTemporalScaler;
         memcpy(gUpTried, want, sizeof(want));
         dropUpscale();
         gStreak = 0;
-        if (![MTLFXSpatialScalerDescriptor supportsMetal4FX:gDevice]) return false;
         static id<MTL4Compiler> compiler;
         if (!compiler) compiler = [gDevice newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:nil];
-        MTLFXSpatialScalerDescriptor *d = [MTLFXSpatialScalerDescriptor new];
-        d.colorTextureFormat = d.outputTextureFormat = window.pixelFormat;
-        d.inputWidth = w, d.inputHeight = h, d.outputWidth = W, d.outputHeight = H;
-        d.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;  // the picture is already tonemapped
-        id<MTL4FXSpatialScaler> scaler = compiler ? [d newSpatialScalerWithDevice:gDevice compiler:compiler] : nil;
-        if (!scaler) {
-            NSLog(@"MetalRT: no MetalFX Spatial scaler for %dx%d to %lux%lu", w, h, (unsigned long)W, (unsigned long)H);
+        id<MTL4FXSpatialScaler> scaler = nil;
+        id<MTL4FXTemporalScaler> over = nil;
+        if (temporal && depth && compiler && [MTLFXTemporalScalerDescriptor supportsMetal4FX:gDevice]) {
+            MTLFXTemporalScalerDescriptor *d = [MTLFXTemporalScalerDescriptor new];
+            d.colorTextureFormat = d.outputTextureFormat = window.pixelFormat;
+            d.depthTextureFormat = depth.pixelFormat;
+            d.motionTextureFormat = MTLPixelFormatRG16Float;
+            d.inputWidth = w, d.inputHeight = h, d.outputWidth = W, d.outputHeight = H;
+            over = [d newTemporalScalerWithDevice:gDevice compiler:compiler];
+        } else if (!temporal && compiler && [MTLFXSpatialScalerDescriptor supportsMetal4FX:gDevice]) {
+            MTLFXSpatialScalerDescriptor *d = [MTLFXSpatialScalerDescriptor new];
+            d.colorTextureFormat = d.outputTextureFormat = window.pixelFormat;
+            d.inputWidth = w, d.inputHeight = h, d.outputWidth = W, d.outputHeight = H;
+            d.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;  // the picture is already tonemapped
+            scaler = [d newSpatialScalerWithDevice:gDevice compiler:compiler];
+        }
+        if (!scaler && !over) {
+            NSLog(@"MetalRT: no MetalFX %s scaler for %dx%d to %lux%lu", temporal ? "Temporal" : "Spatial", w, h, (unsigned long)W, (unsigned long)H);
             return false;
         }
         MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:window.pixelFormat width:w height:h mipmapped:NO];
         t.storageMode = MTLStorageModePrivate;
-        t.usage = MTLTextureUsageShaderRead | scaler.colorTextureUsage;
+        t.usage = MTLTextureUsageShaderRead | (over ? over.colorTextureUsage : scaler.colorTextureUsage);
         gUpIn = [gDevice newTextureWithDescriptor:t];
+        if (over) {
+            t.pixelFormat = MTLPixelFormatRG16Float;
+            t.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | over.motionTextureUsage;
+            gUpMotion = [gDevice newTextureWithDescriptor:t];
+            t.pixelFormat = window.pixelFormat;
+        }
         t.width = W, t.height = H;
-        t.usage = MTLTextureUsageShaderRead | scaler.outputTextureUsage;
+        t.usage = MTLTextureUsageShaderRead | (over ? over.outputTextureUsage : scaler.outputTextureUsage);
         for (int i = 0; i < 2; i++) gUpOut[i] = [gDevice newTextureWithDescriptor:t];
         gUpFinal = makeTexture(window.pixelFormat, W, H);
         gUpInterp = makeTexture(window.pixelFormat, W, H);
         if (!gUpFence) gUpFence = [gDevice newFence];
-        if (gUpIn && gUpOut[0] && gUpOut[1] && gUpFinal && gUpInterp && gUpFence) gFrameScaler = scaler;
+        if (gUpIn && gUpOut[0] && gUpOut[1] && gUpFinal && gUpInterp && gUpFence && (!over || gUpMotion)) gFrameScaler = scaler, gTemporalScaler = over;
         else dropUpscale();
-        return gFrameScaler != nil;
+        return gFrameScaler || gTemporalScaler;
     }
 }
 
-extern "C" JNIEXPORT jboolean JNICALL JNI(upscale)(JNIEnv *, jclass, jlong mrContext, jlong lowHandle, jlong windowHandle) {
+extern "C" JNIEXPORT jboolean JNICALL JNI(upscale)(JNIEnv *, jclass, jlong mrContext, jlong lowHandle, jlong depthHandle, jlong windowHandle,
+                                                  jfloat jitterX, jfloat jitterY) {
     @autoreleasepool {
         id<MTLTexture> low = (__bridge id<MTLTexture>)(void *)lowHandle;
         id<MTLTexture> window = (__bridge id<MTLTexture>)(void *)windowHandle;
-        if (!low || !window || !gFrameScaler || low.width != gUpIn.width || low.height != gUpIn.height ||
+        id<MTLTexture> depth = (__bridge id<MTLTexture>)(void *)depthHandle;
+        if (!low || !window || !depth || (!gFrameScaler && !gTemporalScaler) || low.width != gUpIn.width || low.height != gUpIn.height ||
             window.width != gUpOut[0].width || window.height != gUpOut[0].height) return false;
         id<MTL4CommandQueue> queue = frameQueueOf(mrContext, low.device);
         if (!queue) return false;
         int cur = gIdx;
         id<MTL4FXSpatialScaler> scaler = gFrameScaler;
-        id<MTLTexture> in = gUpIn, out = gUpOut[cur];
-        bool done = submitExtra(queue, @[ low, window, in, out ], ^(id<MTL4ComputeCommandEncoder> enc, Frame &f) {
-            f.keep = @[ low, window, in, out, scaler ];
+        id<MTL4FXTemporalScaler> over = gTemporalScaler;
+        id<MTLTexture> in = gUpIn, out = gUpOut[cur], upMotion = gUpMotion;
+        const bool moved = over && gUpMotionReady && gMotion[cur] && gMotion[cur].width == in.width && gMotion[cur].height == in.height;
+        const bool reset = gUpReset || !moved || gUpIdx < 0;
+        id<MTLTexture> motion = moved ? gMotion[cur] : nil;
+        bool done = submitExtra(queue, @[ low, window, in, out, depth ], ^(id<MTL4ComputeCommandEncoder> enc, Frame &f) {
+            f.keep = @[ low, window, in, out, depth, over ? (id)over : (id)scaler, upMotion ?: (id)NSNull.null, motion ?: (id)NSNull.null ];
             stamp(enc, f, "start");
             copy(enc, @[ low ], @[ in ]);
-            [enc updateFence:gUpFence afterEncoderStages:MTLStageBlit];
+            if (motion) {
+                [gTable setTexture:motion.gpuResourceID atIndex:0];
+                [gTable setTexture:upMotion.gpuResourceID atIndex:1];
+                [enc setComputePipelineState:gPipes.get(@"upMotionKernel")];
+                [enc setArgumentTable:gTable];
+                [enc dispatchThreads:MTLSizeMake(in.width, in.height, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+            }
+            [enc updateFence:gUpFence afterEncoderStages:MTLStageBlit | MTLStageDispatch];
             [enc endEncoding];
+            if (over) {
+                over.colorTexture = in;
+                over.depthTexture = depth;
+                over.motionTexture = upMotion;
+                over.outputTexture = out;
+                over.inputContentWidth = in.width;
+                over.inputContentHeight = in.height;
+                // ours point from the previous position to this one, in picture widths
+                over.motionVectorScaleX = -(float)in.width;
+                over.motionVectorScaleY = -(float)in.height;
+                over.jitterOffsetX = jitterX * 0.5f * in.width;
+                over.jitterOffsetY = jitterY * 0.5f * in.height;
+                over.depthReversed = YES;
+                over.reset = reset;
+                over.fence = gUpFence;
+                [over encodeToCommandBuffer:f.cb];
+            } else {
             scaler.colorTexture = in;
             scaler.outputTexture = out;
             scaler.inputContentWidth = in.width;
             scaler.inputContentHeight = in.height;
             scaler.fence = gUpFence;
             [scaler encodeToCommandBuffer:f.cb];
+            }
             enc = [f.cb computeCommandEncoder];
             [enc waitForFence:gUpFence beforeEncoderStages:MTLStageDispatch | MTLStageBlit];
             copy(enc, @[ out ], @[ window ]);
@@ -1548,7 +1602,8 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         if (sunDiv && (int)u[73] == 2 && !usableNow(kSun)) sunDiv = 0;
         if ((k[K_FALL] > 0 || k[K_FALL + 1] > 0 || k[K_SURF] > 0 || k[K_SURF + 1] > 0) && !usableNow(kRoof))
             k[K_FALL] = k[K_FALL + 1] = k[K_SURF] = k[K_SURF + 1] = 0;
-        if ((aa == 2 || motion || k[K_LENS + 2] > 0) && !usableNow(kMotion)) {
+        const bool upMotion = aa == 3;
+        if ((aa >= 2 || motion || k[K_LENS + 2] > 0) && !usableNow(kMotion)) {
             if (aa == 2) aa = 1;  // FXAA meanwhile
             motion = false;
             k[K_LENS + 2] = 0;
@@ -1560,7 +1615,7 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
         if (!sky) gSkyMs = 0;
         bool camera = k[K_LENS] > 0 || k[K_LENS + 2] > 0 || k[K_LENS + 3] > 0 || k[K_FILM] > 0 || k[K_FILM + 1] > 0 || k[K_GRADE] > 0.5f;
         bool falls = k[K_FALL] > 0 || k[K_FALL + 1] > 0, mirrors = u[76] > 0.5f;  // p2.x: reflections on
-        bool moving = aa == 2 || motion || k[K_LENS + 2] > 0;  // TAA, interpolation and motion blur follow the same motion vectors
+        bool moving = aa == 2 || (upMotion && usableNow(kMotion)) || motion || k[K_LENS + 2] > 0;  // TAA, interpolation and motion blur follow the same motion vectors
         bool fresh = resize(color, depth, div, shadowRes, u[111] == 1,  // p10.w: reflection quality
                             {mirrors, moving, aa == 2, (bool)motion, (int)u[73] == 1, camera || falls || motion});
         bool upscale = u[111] == 2 && mirrors;
@@ -1825,6 +1880,8 @@ extern "C" JNIEXPORT jstring JNICALL JNI(render)(JNIEnv *env, jclass, jlong mrCo
             copy(enc, @[ gWorld[cur] ], @[ color ]);
         }
         stamp(enc, f, "copy.out");
+        gUpMotionReady = upMotion && moving;
+        gUpReset = fresh || u[INFO] >= 0.5f;
         gStreak = usable ? gStreak + 1 : moving ? 1 : 0;
         // later MetalRender work (hand, GUI, present) waits for us
         [enc barrierAfterStages:MTLStageDispatch | MTLStageBlit beforeQueueStages:MTLStageAll

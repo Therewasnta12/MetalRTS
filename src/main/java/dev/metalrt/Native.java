@@ -49,10 +49,10 @@ final class Native {
     static native void restore(long mrContext, long colorTexture);
 
     /** Readies MetalFX Spatial from width x height to the window texture; 0 frees it. False: render native. */
-    static native boolean prepareUpscale(long windowTexture, int width, int height);
+    static native boolean prepareUpscale(long windowTexture, long windowDepth, int width, int height, boolean temporal);
 
     /** Scales the low resolution level into the window texture. */
-    static native boolean upscale(long mrContext, long lowTexture, long windowTexture);
+    static native boolean upscale(long mrContext, long lowTexture, long lowDepth, long windowTexture, float jitterX, float jitterY);
 
     /** Frees textures and ray tracing structures; false while the GPU still uses them, so ask again. */
     static native boolean release();

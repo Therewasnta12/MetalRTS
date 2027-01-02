@@ -198,9 +198,9 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
             if (!isActive()) return;
             lines.addToGroup(group, "Metal 4 ray tracing, "
                     + "1/" + rayDivisor() + " ray resolution");
-            if (Config.get("upscaler") == 1) lines.addToGroup(group, low != null
-                    ? "MetalFX Spatial: " + low.width + "x" + low.height + " internal"
-                    : upscaleFailed ? "MetalFX Spatial: failed, native resolution" : "MetalFX Spatial: off, native resolution");
+            if (Config.get("upscaler") != 0) lines.addToGroup(group, low != null
+                    ? "MetalFX " + upscalerName() + ": " + low.width + "x" + low.height + " internal"
+                    : upscaleFailed ? "MetalFX " + upscalerName() + ": failed, native resolution" : "MetalFX " + upscalerName() + ": off, native resolution");
             if (Config.on("frameGen")) lines.addToGroup(group, "Frame interpolation: " + (gate.open
                     ? String.format(java.util.Locale.ROOT, "%.1f ms", Native.interpMillis())
                     : "waiting, the game is faster than half the Max Framerate"));
@@ -308,7 +308,13 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         return !failed && Config.on("enabled") && !emergency() && Minecraft.getInstance().level != null && SiliconRTSKit.ready() && Native.ready();
     }
 
+    private static String upscalerName() {
+        return Config.get("upscaler") == 2 ? "Temporal" : "Spatial";
+    }
+
     private int aaMode() {
+        // the Temporal upscaler is the anti-aliasing: jitter and motion vectors, but no resolve of ours
+        if (low != null && Config.get("upscaler") == 2) return 3;
         return Config.on("antiAlias") ? Config.get("aaMode") + 1 : 0;
     }
 
@@ -326,16 +332,17 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         var self = instance;
         if (self == null) return;
         self.scaling = false;
-        if (Config.get("upscaler") != 1) self.upscaleFailed = false;  // switching it off and on tries again
+        if (Config.get("upscaler") == 0) self.upscaleFailed = false;  // switching it off and on tries again
         int scale = Config.get("upscaleScale");
-        boolean wanted = Config.get("upscaler") == 1 && scale < 100 && !self.upscaleFailed && self.isActive() && self.mesher.hasScene;
+        boolean wanted = Config.get("upscaler") != 0 && scale < 100 && !self.upscaleFailed && self.isActive() && self.mesher.hasScene;
         if (!wanted) {
             if (self.low != null) self.dropLow();
             return;
         }
         int w = Math.max(1, Math.round(window.width * scale / 100f)), h = Math.max(1, Math.round(window.height * scale / 100f));
         try {
-            if (!Native.prepareUpscale(SiliconRTSKit.colorTexture(window), w, h)) {  // no scaler: native
+            if (!Native.prepareUpscale(SiliconRTSKit.colorTexture(window), SiliconRTSKit.depthTexture(window), w, h,
+                    Config.get("upscaler") == 2)) {  // no scaler: native
                 if (self.low != null) self.low.destroyBuffers();
                 self.low = null;
                 return;
@@ -364,7 +371,8 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
             // also flushes the window's pending clear, which would otherwise wipe the result
             long context = SiliconRTSKit.submit(self.low.getColorTexture(), window.getColorTexture());
             long to = SiliconRTSKit.colorTexture(window);
-            boolean scaled = !failUpscale && Native.upscale(context, SiliconRTSKit.colorTexture(self.low), to);
+            boolean scaled = !failUpscale && Native.upscale(context, SiliconRTSKit.colorTexture(self.low),
+                    SiliconRTSKit.depthTexture(self.low), to, self.jitterX, self.jitterY);
             if (scaled) {
                 self.colorHandle = to;  // interpolation works on what is shown
             } else {
@@ -385,7 +393,7 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
     private void dropLow() {
         low.destroyBuffers();
         low = null;
-        Native.prepareUpscale(0, 0, 0);
+        Native.prepareUpscale(0, 0, 0, 0, false);
     }
 
     /** TAA needs each frame sampled at a slightly different sub-pixel position. */
@@ -395,9 +403,9 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         if (self == null) return projection;
         self.cine.begin(self.isActive(), self.mesher.hasScene, camera);
         self.jitterX = self.jitterY = 0;
-        if (!self.isActive() || !self.mesher.hasScene || self.aaMode() != 2) return projection;
+        if (!self.isActive() || !self.mesher.hasScene || self.aaMode() < 2) return projection;
         var target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
-        int i = self.jitterFrame++ % 8 + 1;
+        int i = self.jitterFrame++ % (self.aaMode() == 3 ? 32 : 8) + 1;  // upscaling 2x wants more positions
         self.jitterX = (halton(i, 2) - 0.5f) * 2 / target.width;
         self.jitterY = (halton(i, 3) - 0.5f) * 2 / target.height;
         return new Matrix4f().translation(self.jitterX, self.jitterY, 0).mul(projection);
@@ -669,6 +677,8 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
     /** Ray cost grows with the window: past about 1440p a step coarser keeps it in hand. */
     private static int rayDivisor() {
         int scale = Config.get("renderScale");
+        // quarter-resolution lighting crawls against the Temporal upscaler's camera jitter
+        if (Config.get("upscaler") == 2 && internalWidth() > 0) scale = Math.min(scale, 1);
         var target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
         boolean large = Config.on("autoScale") && (long) target.width * target.height > 3_800_000;
         return large ? new int[] {2, 3, 6}[scale] : 1 << scale;
