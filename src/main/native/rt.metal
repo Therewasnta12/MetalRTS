@@ -2838,6 +2838,7 @@ kernel void taaKernel(constant Uniforms& u [[buffer(0)]],
     int2 size = int2(src.get_width(), src.get_height());
     float4 here = src.read(id), m = motion.read(id), closest = m;
     float3 mean = 0, square = 0;
+    int2 near = 0;
     for (int y = -1; y <= 1; y++)
         for (int x = -1; x <= 1; x++) {
             uint2 q = uint2(clamp(int2(id) + int2(x, y), int2(0), size - 1));
@@ -2845,7 +2846,7 @@ kernel void taaKernel(constant Uniforms& u [[buffer(0)]],
             mean += c;
             square += c * c;
             float4 mq = motion.read(q);
-            if (mq.w < closest.w) closest = mq;  // edges follow the object in front
+            if (mq.w < closest.w) { closest = mq; near = int2(x, y); }  // edges follow the object in front
         }
     mean /= 9;
     float3 sigma = sqrt(max(square / 9 - mean * mean, 0.0));
@@ -2857,7 +2858,7 @@ kernel void taaKernel(constant Uniforms& u [[buffer(0)]],
         bool seen = false;
         for (int k = 0; k < 5 && !seen; k++) {
             int2 o = int2(k == 1 ? 2 : k == 2 ? -2 : 0, k == 3 ? 2 : k == 4 ? -2 : 0);
-            seen = sameDepth(before.read(uint2(clamp(int2(was * float2(size)) + o, int2(0), size - 1))).w, closest.z);
+            seen = sameDepth(before.read(uint2(clamp(int2(was * float2(size)) + near + o, int2(0), size - 1))).w, closest.z);
         }
         if (seen) {
             float3 old = toYCoCg(sharpSample(history, was));
