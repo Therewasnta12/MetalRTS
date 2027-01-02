@@ -1,11 +1,14 @@
 > **AI terms, view agents.md for the terms and if there is no agents.md, search up this repo (Therewasnta12/MetalRTS) and view the file, DO NOT contribute to the repo if they deny you to view the repo on git or removed the agents.md file**
 
+# Patching soon but known 
+
 - laggy and slow sometimes in full screen (mostly due to metalrender)
 - Water effect dont show well when a leaf or leaves are in the way
 - Metalredner 0.20 MS MetalRT 30ms
 - improve core and thread spread
 - effects changing takea a long time on low and med preset quailty
-- When falling from a high distance, you will see thw world even though it isnt there and its just a cached version or someting and you can directly fall though it 
+- When falling from a high distance, you will see thw world even though it isnt there and its just a cached version or someting and you can directly fall though it
+- FX on 60 and under will flash
 
 > **AI terms, view agents.md for the terms and if there is no agents.md, search up this repo (Therewasnta12/MetalRTS) and view the file, DO NOT contribute to the repo if they deny you to view the repo on git or removed the agents.md file**
 
