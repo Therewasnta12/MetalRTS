@@ -8,21 +8,55 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContex
 
 /** Water, metal and shadow scene. Run with ./gradlew runClientGameTest. */
 public class RtGameTest implements FabricClientGameTest {
-    /** At Max Framerate 60: closed above 30 FPS, open well below it, closed again once back at 30. */
+    /** At 60 Hz: opens only well below 30 FPS, closes when back at half or when it costs real frames. */
     private static void interpolationGate() {
-        var gate = new MetalRT.InterpGate();
         float period = 1000f / 60;
-        for (int i = 0; i < 100; i++) gate.step(20, period);
-        if (gate.open) throw new AssertionError("interpolating a 50 FPS game would cap it at 30");
-        for (int i = 0; i < 100; i++) gate.step(45, period);
+        var gate = run(new MetalRT.InterpGate(), 100, 20, period);
+        if (gate.open) throw new AssertionError("interpolating a 50 FPS game would hold it at 30");
+        run(gate, 100, 45, period);
         if (!gate.open) throw new AssertionError("22 FPS has room for in-between frames");
-        for (int i = 0; i < 200; i++) gate.step(2 * period, period);
-        if (gate.open) throw new AssertionError("back at half the Max Framerate, the gate must close");
-        var fast = new MetalRT.InterpGate();
-        for (int i = 0; i < 100; i++) fast.step(20, 1000f / 120);
-        if (!fast.open) throw new AssertionError("50 FPS is below half of a 120 cap, whatever the screen");
-        for (int i = 0; i < 200; i++) fast.step(10, 1000f / 120);
-        if (fast.open) throw new AssertionError("100 FPS is above half of a 120 cap");
+        run(gate, 200, 2 * period, period);
+        if (gate.open) throw new AssertionError("back at half the refresh rate, the gate must close");
+
+        gate = run(new MetalRT.InterpGate(), 60, 45, period);
+        run(gate, 2000, 47, period);
+        if (!gate.open) throw new AssertionError("a small cost is worth paying, for as long as it lasts");
+        run(run(gate, 1, 600, period), 60, 47, period);
+        if (!gate.open) throw new AssertionError("one hitch closed the gate");
+        until(gate, false, 60, period);
+        if (!gate.costly) throw new AssertionError("a third slower must close the gate");
+        run(gate, 200, 45, period);
+        if (gate.open) throw new AssertionError("faster without it, so the cooldown holds");
+
+        gate = run(new MetalRT.InterpGate(), 60, 45, period);
+        until(gate, false, 60, period);
+        run(gate, 200, 60, period);
+        if (!gate.open || gate.costly) throw new AssertionError("no faster without it: the scene, not us");
+
+        gate = run(new MetalRT.InterpGate(), 1, 500, period);
+        for (int i = 0; i < 200; i++) {
+            gate.step(period, period);
+            if (gate.open) throw new AssertionError("one load hitch opened the gate");
+        }
+
+        // a 60 Hz screen has no room at 50 FPS, whatever the cap; a cap below the screen still counts
+        if (MetalRT.period(120, 1000f / 60) != 1000f / 60 || MetalRT.period(30, 1000f / 60) != 1000f / 30)
+            throw new AssertionError("the slower of cap and screen decides");
+        // real frame time at 60 Hz, and the refreshes the in-between one is held for
+        for (float[] c : new float[][] {{36, 1}, {50, 1}, {66.6f, 2}, {100, 3}, {5, 1}}) {
+            float held = MetalRT.hold(c[0], 1000f / 60) * 60;
+            if (Math.ceil(held) != c[1]) throw new AssertionError(c[0] + " ms held for " + held + " refreshes");
+        }
+    }
+
+    private static void until(MetalRT.InterpGate gate, boolean open, float millis, float period) {
+        for (int i = 0; i < 500 && gate.open != open; i++) gate.step(millis, period);
+        if (gate.open != open) throw new AssertionError("the gate never " + (open ? "opened" : "closed"));
+    }
+
+    private static MetalRT.InterpGate run(MetalRT.InterpGate gate, int frames, float millis, float period) {
+        for (int i = 0; i < frames; i++) gate.step(millis, period);
+        return gate;
     }
 
     /** Y flips ray tracing, I opens the settings menu, and a broken one leaves the plain menu. */
@@ -54,7 +88,7 @@ public class RtGameTest implements FabricClientGameTest {
     @Override
     public void runTest(ClientGameTestContext context) {
         interpolationGate();
-        if (System.getenv("METALRT_PROFILE") != null || System.getenv("METALRT_CINE") != null || System.getenv("METALRT_UPSCALE") != null) return;  // other tests own those runs
+        if (System.getenv("METALRT_PROFILE") != null || System.getenv("METALRT_CINE") != null || System.getenv("METALRT_UPSCALE") != null || System.getenv("METALRT_INTERP") != null) return;  // other tests own those runs
         if (System.getenv("METALRT_EXCLUSIVE") != null) {
             exclusive(context);
             return;

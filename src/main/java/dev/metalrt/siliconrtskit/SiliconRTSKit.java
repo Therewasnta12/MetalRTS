@@ -3,6 +3,7 @@ package dev.metalrt.siliconrtskit;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.device.GpuSurface;
 import com.pebbles_boon.metalrender.api.FrameContext;
 import com.pebbles_boon.metalrender.api.MetalRenderApi;
 import com.pebbles_boon.metalrender.api.ShaderHost;
@@ -103,6 +104,11 @@ public final class SiliconRTSKit {
     /** The renderer's cached bindings are stale after our work. */
     public static void endPass() throws ReflectiveOperationException {
         call(encoder, "invalidateBindings");
+    }
+
+    /** The window's CAMetalLayer. */
+    public static long layer(GpuSurface surface) throws ReflectiveOperationException {
+        return (long) call(fieldOfType(unwrap(surface, "MetalSurfaceBackend"), "MetalSurface"), "layer");
     }
 
     /** The renderer's own terrain headers, then {@code /record.metal}. */
