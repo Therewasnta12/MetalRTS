@@ -71,6 +71,7 @@ public class UpscaleGameTest implements FabricClientGameTest {
 
             Config.set("frameGen", 1);
             context.runOnClient(mc -> mc.options.framerateLimit().set(260));
+            context.runOnClient(mc -> mc.options.enableVsync().set(true));
             InterpGameTest.slowTicks(context, 130);
             int before = MetalRT.generatedFrames();
             for (int i = 0; i < 20; i++) {

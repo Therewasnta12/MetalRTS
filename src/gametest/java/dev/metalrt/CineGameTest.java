@@ -301,9 +301,9 @@ public class CineGameTest implements FabricClientGameTest {
         Config.set("clouds", 0);
         Config.set("cloudQuality", 3);
         Config.set("autoQuality", 1);
-        for (int i = 0; i < 100; i++) Config.govern(100, 90, 0.1f);
+        for (int i = 0; i < 100; i++) Config.govern(100, 90, 0.1f, 1000f / 60);
         check(Config.get("clouds") == 0 && Config.get("cloudQuality") == 0 && Config.chosen("cloudQuality") == 3 && Config.get("rays") == 1);
-        for (int i = 0; i < 300; i++) Config.govern(16.7f, 5, 0.1f);
+        for (int i = 0; i < 300; i++) Config.govern(16.7f, 5, 0.1f, 1000f / 60);
         check(Config.get("cloudQuality") == 3 && Config.get("rays") == 7);
         Config.set("autoQuality", 0);
         Config.set("clouds", 1);

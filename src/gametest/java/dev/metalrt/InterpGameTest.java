@@ -99,7 +99,7 @@ public class InterpGameTest implements FabricClientGameTest {
         context.runOnClient(mc -> {
             org.lwjgl.sdl.SDLVideo.SDL_SetWindowAlwaysOnTop(mc.getWindow().handle(), true);  // covered windows are not shown, so not counted
             mc.options.framerateLimit().set(120);
-            mc.options.enableVsync().set(!"0".equals(System.getenv("METALRT_INTERP")));  // 0: without VSync
+            mc.options.enableVsync().set(true);
         });
         try (TestSingleplayerContext world = context.worldBuilder().setUseConsistentSettings(false)
                 .adjustSettings(s -> s.setSeed("8675309")).create()) {
@@ -126,6 +126,11 @@ public class InterpGameTest implements FabricClientGameTest {
             server.runCommand("execute in minecraft:the_nether run tp @a 0 80 0 0 25");
             context.waitTicks(100);
             works(context, "nether");
+
+            context.runOnClient(mc -> mc.options.enableVsync().set(false));
+            context.waitTicks(5);
+            nothing(context, "VSync off");
+            context.runOnClient(mc -> mc.options.enableVsync().set(true));
 
             Config.set("frameGen", 0);
             context.waitTicks(5);

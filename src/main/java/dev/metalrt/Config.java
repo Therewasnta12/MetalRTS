@@ -84,9 +84,8 @@ final class Config {
                 "Native resolution", "MetalFX Spatial");
         slider("upscaleScale", "Internal resolution", 50, 100, 67, "%", "Used by MetalFX Spatial. Lower is faster and softer.");
         toggle("frameGen", "Frame interpolation", false,
-                "Shows an in-between frame before each real one, only while the game is below half your Max Framerate and half the screen's refresh rate (30 FPS at 60 Hz). Syncs to the display while it runs; adds about half a frame of delay.");
-        toggle("autoQuality", "Automatic quality", false, "Lowers clouds, fog, rays and bounces to hold the frame rate. Never turns anything on.");
-        slider("targetFps", "Frame rate to hold", 30, 120, 60, " fps", "Used by Automatic quality.");
+                "Shows an in-between frame before each real one, only while the game is below half your Max Framerate and half the screen's refresh rate (30 FPS at 60 Hz). Needs VSync on; adds about half a frame of delay.");
+        toggle("autoQuality", "Automatic quality", false, "Lowers clouds, fog, rays and bounces to hold MetalRender's Max FPS. Never turns anything on.");
         toggle("mfxDenoise", "MetalFX denoiser", false,
                 "Experimental: Apple's denoiser cleans bounce light. Uses more GPU.");
         toggle("restLight", "Rest settled light", false, "Experimental. Traces settled light less often until a nearby block, lamp or the sky changes. New light may show later.");
@@ -370,19 +369,14 @@ final class Config {
     }
 
     /** Frame rate governor: slow to react, slower to give quality back, so it does not swing. */
-    static void govern(float frameMillis, float gpuMillis, float seconds) {
+    static void govern(float frameMillis, float gpuMillis, float seconds, float budget) {
         if (!on("autoQuality")) {
             relief = 0;
             return;
         }
-        float budget = budgetMillis();
         if (frameMillis > budget * 1.08f) relief = Math.min(1, relief + seconds * 0.2f);
         // with VSync a frame never gets shorter than the budget, so room to spare shows only in the GPU time
         else if (frameMillis < budget * 1.03f && gpuMillis < budget * 0.6f) relief = Math.max(0, relief - seconds * 0.05f);
-    }
-
-    static float budgetMillis() {
-        return 1000f / get("targetFps");
     }
 
     private static Path file() {

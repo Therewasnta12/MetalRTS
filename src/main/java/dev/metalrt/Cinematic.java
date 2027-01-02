@@ -77,7 +77,7 @@ final class Cinematic {
         float dt = Math.min((now - then) / 1e9f, 0.25f), ease = 1 - (float) Math.exp(-dt * 2);
         then = now;
         frameMillis += (dt * 1000 - frameMillis) * 0.05f;
-        Config.govern(frameMillis, Native.gpuMillis(), dt);
+        Config.govern(frameMillis, Native.gpuMillis(), dt, MetalRT.budgetMillis());
         float pt = camera.cameraEntityPartialTicks;
         weather.update(level, overworld, camera.pos, sunUp, pt, dt);
         weather.clock();

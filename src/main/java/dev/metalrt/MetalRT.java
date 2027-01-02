@@ -66,7 +66,8 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
     private long context, colorHandle;
     private boolean rendered, inserted, realPending;
     private TextureTarget between;  // the in-between frame; the real one stays in the window's target
-    private float frameMillis, refreshMillis;
+    private float frameMillis;
+    private static float refreshMillis = 1000f / 60;
     private RenderTarget low;  // the level's target while upscaling
     private boolean scaling;  // low stands in for the main target right now
     private boolean upscaleFailed;
@@ -207,7 +208,7 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
             if (Config.get("upscaler") == 1) lines.addToGroup(group, low != null
                     ? "MetalFX Spatial: " + low.width + "x" + low.height + " internal"
                     : upscaleFailed ? "MetalFX Spatial: failed, native resolution" : "MetalFX Spatial: off, native resolution");
-            if (Config.on("frameGen")) lines.addToGroup(group, "Frame interpolation: " + (gate.open
+            if (Config.on("frameGen")) lines.addToGroup(group, "Frame interpolation: " + (!frameGenOn() ? "off, needs VSync" : gate.open
                     ? String.format(java.util.Locale.ROOT, "%.1f ms", Native.interpMillis())
                     : gate.costly ? "off, it was costing real frames"
                     : "waiting, the game is faster than half the Max Framerate or refresh rate"));
@@ -467,9 +468,13 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         return real;
     }
 
-    /** MetalRender drops about half of the extra frames without VSync, so it keeps it on while they are made. */
-    public static boolean interpolating() {
-        return instance != null && Config.on("frameGen") && instance.gate.open && instance.isActive()
+    /** Without VSync an in-between frame would not stay up, so interpolation waits for the player to turn it on. */
+    private static boolean frameGenOn() {
+        return Config.on("frameGen") && Minecraft.getInstance().options.enableVsync().get();
+    }
+
+    private static boolean interpolating() {
+        return instance != null && frameGenOn() && instance.gate.open && instance.isActive()
                 && Minecraft.getInstance().gui.screen() == null;
     }
 
@@ -478,24 +483,29 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         long now = System.nanoTime(), before = lastPresent;
         lastPresent = now;
         Minecraft mc = Minecraft.getInstance();
-        var target = mc.gameRenderer.mainRenderTarget();
-        int workload = java.util.Objects.hash(Config.get("upscaler"), Config.get("upscaleScale"), Config.get("renderScale"), target.width, target.height);
-        if (!Config.on("frameGen") && gateLevel != null || Config.on("frameGen") && (mc.level != gateLevel || workload != gateWorkload)) {
-            gate = new InterpGate();  // what was measured with it off, elsewhere or at another size says nothing about now
-            gateLevel = Config.on("frameGen") ? mc.level : null;
-            gateWorkload = workload;
-        }
-        if (between != null && (!Config.on("frameGen") || !isActive())) {
-            between.destroyBuffers();
-            between = null;
-        }
-        if (before == 0 || !Config.on("frameGen") || !isActive() || mc.gui.screen() != null) return;
         var monitor = mc.getWindow().findBestMonitor();
         float hz = monitor == null ? 0 : monitor.currentMode().getRefreshRate();
         refreshMillis = 1000 / (hz > 0 ? hz : 60);
+        var target = mc.gameRenderer.mainRenderTarget();
+        int workload = java.util.Objects.hash(Config.get("upscaler"), Config.get("upscaleScale"), Config.get("renderScale"), target.width, target.height);
+        if (!frameGenOn() && gateLevel != null || frameGenOn() && (mc.level != gateLevel || workload != gateWorkload)) {
+            gate = new InterpGate();  // what was measured with it off, elsewhere or at another size says nothing about now
+            gateLevel = frameGenOn() ? mc.level : null;
+            gateWorkload = workload;
+        }
+        if (between != null && (!frameGenOn() || !isActive())) {
+            between.destroyBuffers();
+            between = null;
+        }
+        if (before == 0 || !frameGenOn() || !isActive() || mc.gui.screen() != null) return;
         float millis = (now - before) / 1e6f;
         frameMillis += (Math.min(millis, 250) - frameMillis) * (frameMillis == 0 ? 1 : 0.1f);
         gate.step(millis, period(mc.options.framerateLimit().get(), refreshMillis));
+    }
+
+    /** The frame time Automatic quality holds: MetalRender's Max FPS, or the display's rate when unlimited. */
+    static float budgetMillis() {
+        return period(Minecraft.getInstance().options.framerateLimit().get(), refreshMillis);
     }
 
     /** The shortest time between two shown frames: the player's Max Framerate, or the display's if that is slower. */
@@ -573,7 +583,7 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         if (self == null || !self.inserted) return false;
         self.inserted = false;
         try {
-            self.realPending = Native.presentReal(SiliconRTSKit.layer(surface), hold(self.frameMillis, self.refreshMillis));
+            self.realPending = Native.presentReal(SiliconRTSKit.layer(surface), hold(self.frameMillis, refreshMillis));
             return !self.realPending;
         } catch (ReflectiveOperationException e) {
             self.fail(e.toString());
