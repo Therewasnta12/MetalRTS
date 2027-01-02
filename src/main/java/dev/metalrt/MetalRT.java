@@ -10,6 +10,8 @@ import net.fabricmc.loader.api.FabricLoader;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.platform.FramerateLimitTracker;
+import com.mojang.renderpearl.api.device.GpuSurface;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.sun.management.OperatingSystemMXBean;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
@@ -20,6 +22,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.debug.DebugScreenEntries;
 import net.minecraft.client.gui.components.debug.DebugScreenEntryStatus;
 import net.minecraft.client.gui.screens.ConfirmScreen;
+import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -36,7 +39,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
-    static final Logger LOG = LoggerFactory.getLogger("MetalRT");
+    public static final Logger LOG = LoggerFactory.getLogger("MetalRT");
 
     private final SceneMesher mesher = new SceneMesher();
     private final EntityShadows entities = new EntityShadows();
@@ -52,14 +55,18 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
     private int relitFrames; // frames left with a short lighting memory
     private int frameIndex;
     private long lastFrame, lastPresent, lastCpu;
-    private final InterpGate gate = new InterpGate();
+    private InterpGate gate = new InterpGate();
+    private ClientLevel gateLevel;
+    private int gateWorkload;
     private long waveX, waveZ, waveTime;
     private final Matrix4f cleanViewProj = new Matrix4f(), prevCleanViewProj = new Matrix4f();
     private float jitterX, jitterY;  // in clip space, applied to the level projection this frame
     private int jitterFrame;
     private final Cinematic cine = new Cinematic();
     private long context, colorHandle;
-    private boolean rendered, inserted;
+    private boolean rendered, inserted, realPending;
+    private TextureTarget between;  // the in-between frame; the real one stays in the window's target
+    private float frameMillis, refreshMillis;
     private RenderTarget low;  // the level's target while upscaling
     private boolean scaling;  // low stands in for the main target right now
     private boolean upscaleFailed;
@@ -82,6 +89,8 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
     private static String idleMessage() {
         return IDLE[(int) (System.nanoTime() / 10_000_000_000L % IDLE.length + IDLE.length) % IDLE.length];
     }
+
+    private static boolean warned;
 
     /** Asked once, ever; Manual, or closing it, changes nothing. */
     private static void askMode(Minecraft mc) {
@@ -203,7 +212,8 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
                     : upscaleFailed ? "MetalFX " + upscalerName() + ": failed, native resolution" : "MetalFX " + upscalerName() + ": off, native resolution");
             if (Config.on("frameGen")) lines.addToGroup(group, "Frame interpolation: " + (gate.open
                     ? String.format(java.util.Locale.ROOT, "%.1f ms", Native.interpMillis())
-                    : "waiting, the game is faster than half the Max Framerate"));
+                    : gate.costly ? "off, it was costing real frames"
+                    : "waiting, the game is faster than half the Max Framerate or refresh rate"));
             lines.addToGroup(group, mesher.sections + " sections, " + mesher.quads() + " quads, "
                     + Math.round(mesher.reach / 16) + " chunk reach (set to " + Config.get("distance") + ", render distance "
                     + net.minecraft.client.Minecraft.getInstance().options.getEffectiveRenderDistance() + ")");
@@ -217,6 +227,11 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
                 new KeyMapping("key.metalrt.toggle", InputConstants.KEY_Y, KeyMapping.Category.MISC));
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             // the game tests drive the screens themselves
+            if (!warned && System.getProperty("fabric.client.gametest") == null && mc.gui.overlay() == null
+                    && (mc.gui.screen() instanceof TitleScreen || mc.gui.screen() == null && mc.level != null)) {
+                warned = true; // every launch, once the loading splash is gone (or in a directly joined world)
+                mc.gui.setScreen(new WarningScreen(mc.gui.screen()));
+            }
             if (!Config.askedMode && System.getProperty("fabric.client.gametest") == null
                     && mc.level != null && mc.player != null && mc.gui.screen() == null) {
                 Config.askedMode = true;
@@ -453,22 +468,37 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         }
     }
 
-    /** Called just before the frame is copied to the screen. */
-    public static void beforePresent() {
+    /** Called with the picture about to be copied to the screen; returns the one to show first. */
+    public static GpuTextureView beforePresent(GpuSurface surface, GpuTextureView real) {
         var self = instance;
-        if (self == null) return;
+        if (self == null) return real;
         self.frames++;
+        if (self.realPending) Native.dropReal();
+        self.realPending = false;
         self.paceInterpolation();
         boolean ready = self.rendered && interpolating();
         self.rendered = false;
-        if (!ready || Config.get("debug") == 7) return;
+        if (!ready || Config.get("debug") == 7) return real;
         try {
-            SiliconRTSKit.submit();
-            self.inserted = Native.interpolate(self.context, self.colorHandle);
-            if (self.inserted) self.generated++;
+            var window = Minecraft.getInstance().gameRenderer.mainRenderTarget();
+            if (self.between == null) {
+                self.between = new TextureTarget("MetalRT in-between", window.width, window.height,
+                        window.getColorTexture().getFormat(), null);
+            } else if (self.between.width != window.width || self.between.height != window.height) {
+                self.between.resize(window.width, window.height);
+            }
+            // a clear still pending on it would run at the blit, over the frame written here
+            SiliconRTSKit.submit(self.between.getColorTexture());
+            self.inserted = Native.interpolate(self.context, self.colorHandle, SiliconRTSKit.colorTexture(self.between),
+                    SiliconRTSKit.layer(surface));
+            if (self.inserted) {
+                self.generated++;
+                return self.between.getColorTextureView();
+            }
         } catch (ReflectiveOperationException e) {
             self.fail(e.toString());
         }
+        return real;
     }
 
     /** MetalRender drops about half of the extra frames without VSync, so it keeps it on while they are made. */
@@ -482,45 +512,112 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         long now = System.nanoTime(), before = lastPresent;
         lastPresent = now;
         Minecraft mc = Minecraft.getInstance();
+        var target = mc.gameRenderer.mainRenderTarget();
+        int workload = java.util.Objects.hash(Config.get("upscaler"), Config.get("upscaleScale"), Config.get("renderScale"), target.width, target.height);
+        if (!Config.on("frameGen") && gateLevel != null || Config.on("frameGen") && (mc.level != gateLevel || workload != gateWorkload)) {
+            gate = new InterpGate();  // what was measured with it off, elsewhere or at another size says nothing about now
+            gateLevel = Config.on("frameGen") ? mc.level : null;
+            gateWorkload = workload;
+        }
+        if (between != null && (!Config.on("frameGen") || !isActive())) {
+            between.destroyBuffers();
+            between = null;
+        }
         if (before == 0 || !Config.on("frameGen") || !isActive() || mc.gui.screen() != null) return;
-        // the player's Max Framerate, not the screen's refresh rate and not the throttled limit of an idle window
-        gate.step((now - before) / 1e6f, 1000f / mc.options.framerateLimit().get());
+        var monitor = mc.getWindow().findBestMonitor();
+        float hz = monitor == null ? 0 : monitor.currentMode().getRefreshRate();
+        refreshMillis = 1000 / (hz > 0 ? hz : 60);
+        float millis = (now - before) / 1e6f;
+        frameMillis += (Math.min(millis, 250) - frameMillis) * (frameMillis == 0 ? 1 : 0.1f);
+        gate.step(millis, period(mc.options.framerateLimit().get(), refreshMillis));
+    }
+
+    /** The shortest time between two shown frames: the player's Max Framerate, or the display's if that is slower. */
+    static float period(int maxFramerate, float refreshMillis) {
+        return Math.max(1000f / maxFramerate, refreshMillis);
     }
 
     /**
-     * Each real frame is shown twice over with an in-between one, so it opens only when the game runs below half
-     * the Max Framerate, and closes once it reaches that half.
+     * Seconds the in-between frame stays up before the real one: half a real frame in whole refreshes, rounded down
+     * so the real one never runs into the next. Ends half a refresh early, as the display rounds up.
+     */
+    static float hold(float frameMillis, float refreshMillis) {
+        return (Math.max(1, (int) (frameMillis / refreshMillis / 2 + 0.05f)) - 0.5f) * refreshMillis / 1000;
+    }
+
+    /**
+     * An in-between frame needs a slot of its own, so this opens only when the game runs below half of what can be
+     * shown, and closes once it reaches that half, or once real frames take over a tenth longer than they did before.
      */
     static final class InterpGate {
-        boolean open;
-        private float average;  // real frame time, in Max Framerate periods
+        private static final int SETTLE = 60, SLOW_RUN = 30, LONG_RUN = 900, COOLDOWN = 300;  // real frames
+        boolean open, costly;
+        private float average, baseline;  // real frame time in periods: now, and just before opening
+        private float dear;  // the time with it on, when closed for cost and not yet checked without
+        private int frames, since, cooldown, strikes, over;  // slow or open frames in a row; frames since closing; too dear in a row
 
         void step(float frameMillis, float periodMillis) {
-            float periods = Math.min(frameMillis / periodMillis, 4);  // one hitch must not decide
+            float periods = frameMillis / periodMillis;
+            periods = Math.min(periods, average == 0 ? 4 : average * 3);  // one hitch must not decide
             average = average == 0 ? periods : average + (periods - average) * 0.05f;
-            if (average > 2.2f) open = true;
-            else if (average < 2.05f) open = false;
+            frames++;
+            if (!open) {
+                if (cooldown > 0) cooldown--;
+                // no faster without it: the scene got heavier, not our doing
+                if (++since == SETTLE && dear > 0) {
+                    if (average > dear * 0.95f) {
+                        costly = false;
+                        cooldown = strikes = 0;
+                    }
+                    dear = 0;
+                }
+                // a whole run of slow frames: an average still climbing from a drop would later read as our cost
+                if (average <= 2.2f) frames = 0;
+                else if (cooldown == 0 && frames >= SETTLE) {
+                    open = true;
+                    costly = false;
+                    baseline = average;
+                    frames = 0;
+                }
+            } else if (average < 2.05f) {
+                close(0);
+            } else if (frames >= SETTLE) {
+                if (frames >= LONG_RUN) strikes = 0;
+                over = periods > 1.1f * baseline ? over + 1 : 0;
+                if (over >= SLOW_RUN && average > 1.1f * baseline) {  // raw frames in a row, so hitches alone never do it
+                    costly = true;
+                    dear = average;
+                    close(COOLDOWN << Math.min(strikes++, 3));  // still too dear: ask less often
+                } else if (average < 0.85f * baseline) {
+                    close(0);  // so much lighter that the old time would hide our cost
+                }
+            }
+        }
+
+        private void close(int wait) {
+            open = false;
+            cooldown = wait;
+            frames = since = over = 0;
         }
     }
 
-    /** True when the in-between frame was just shown and the real one is ready to follow it. */
-    public static boolean afterPresent() {
+    /** The in-between frame has been presented: presents the real one. True: it could not, so MetalRender has to. */
+    public static boolean afterPresent(GpuSurface surface) {
         var self = instance;
         if (self == null || !self.inserted) return false;
         self.inserted = false;
         try {
-            SiliconRTSKit.submit();
-            Native.restore(self.context, self.colorHandle);
-            return true;
+            self.realPending = Native.presentReal(SiliconRTSKit.layer(surface), hold(self.frameMillis, self.refreshMillis));
+            return !self.realPending;
         } catch (ReflectiveOperationException e) {
             self.fail(e.toString());
-            return false;
+            return true;
         }
     }
 
-    /** Profiling: how long the second present waited for a drawable. */
-    public static void acquiredSecond(long start) {
-        Native.timed("cpu.acquireSecond", start);
+    /** The last in-between frame, null while none are made. */
+    static RenderTarget inBetween() {
+        return instance == null ? null : instance.between;
     }
 
     public static int generatedFrames() {
@@ -659,12 +756,12 @@ public class MetalRT implements ClientModInitializer, SiliconRTSKit.Host {
         entities.collect(ctx.partialTick(), mesher.originX, mesher.originY, mesher.originZ);
         Native.timed("cpu.entities", start);
         Fluids.send(mesher.originX, mesher.originY, mesher.originZ);
-        if (Native.PROFILE) for (long until = System.nanoTime() + Native.delayMs * 1_000_000L; System.nanoTime() < until; ) Thread.onSpinWait();
+        if (Native.delayMs > 0) for (long until = System.nanoTime() + Native.delayMs * 1_000_000L; System.nanoTime() < until; ) Thread.onSpinWait();
         start = System.nanoTime();
         String error = Native.render(context, color, depth, uniforms,
                 uniforms.position(), cine.buffer, rayDivisor(), 1024 << Config.get("shadowRes"),
                 Config.on("denoiser") ? Config.get("denoise") : 0, Config.on("reflDenoise"),
-                Config.on("bloom"), aaMode(), Config.on("frameGen") && gate.open || Config.get("debug") == 7,
+                Config.on("bloom"), aaMode(), interpolating() || Config.get("debug") == 7,
                 new int[] {0, 2, 1}[Config.get("sunRes")]);
         Native.timed("cpu.native.render", start);
         this.context = context;
